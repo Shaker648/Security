@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SafeCart</title>
+
+    <!--
+      Fallback policy. The authoritative CSP is the response header set by the
+      reverse proxy (see docs/api-contract.md, section 7). This meta tag only
+      covers the case where the bundle is opened from a file server that does
+      not add the header, e.g. a local marking copy.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.safecart.local; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>SafeCart needs JavaScript enabled.</noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

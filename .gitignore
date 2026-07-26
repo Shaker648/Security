@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.vite/
+
+# Local overrides — never commit a real API base or key material
+.env
+.env.local
+*.local
+
+.DS_Store
+*.log
