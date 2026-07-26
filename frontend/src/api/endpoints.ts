@@ -53,6 +53,20 @@ export async function verifyMfa(challengeId: string, code: string) {
   return result.session;
 }
 
+/**
+ * Enrols this browser's signing public key against the authenticated session.
+ *
+ * The key pair is created at registration, but a user signing in from a second
+ * browser has no key there — the private half never leaves the machine that
+ * made it. Rather than block checkout, the client generates a fresh pair after
+ * the second factor succeeds and registers the public half. Enrolment is
+ * therefore gated on a completed MFA login, which is what the key ends up
+ * attesting to.
+ */
+export async function registerDeviceKey(publicKeyJwk: JsonWebKey): Promise<void> {
+  await request('/auth/device-key', { method: 'POST', body: { publicKeyJwk } });
+}
+
 export async function logout(): Promise<void> {
   try {
     // Best effort: the server revokes the refresh token and clears the

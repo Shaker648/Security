@@ -88,6 +88,20 @@ Implemented in `src/security/idle.ts`. The warning matters for usability: a user
 part-way through a checkout form should not be signed out mid-typing without
 being offered the chance to stay.
 
+### Surviving a reload
+
+Because the token is in memory, a page reload loses it. Signing the user out on
+every refresh would be unacceptable, so `AuthProvider` makes exactly one silent
+refresh attempt on boot against the HttpOnly cookie. If there is no cookie, or
+it has been revoked, the attempt fails quietly and the user starts signed out.
+A `ready` flag holds the route guards until that attempt settles, otherwise a
+reload of a protected page flashes the login screen before the restored session
+arrives.
+
+With the mock backend this always fails — the mock's issued tokens are in memory
+too, and the reload clears them. Against the real service the session is
+restored.
+
 ### Renewal
 
 Access tokens last ten minutes. `AuthContext` renews about thirty seconds early
@@ -148,6 +162,13 @@ safe by default. The risks are the places React does *not* escape.
 - **CSP as the backstop.** `script-src 'self'` with no `unsafe-inline` means an
   injected inline script does not execute even if all of the above failed.
 
+  The dev server has to relax `script-src` because Vite's React plugin injects
+  an inline preamble for hot reloading; with the strict policy the page renders
+  blank. `npm run preview` serves the real build under the real policy, and
+  that is the configuration the browser check in the test report exercises. The
+  fallback meta tag is injected into the built HTML only, since a meta policy
+  cannot be varied per environment the way a header can.
+
 ## 6. Cryptography in the browser
 
 Everything uses the Web Crypto API; no cipher is hand-rolled. `security/crypto.ts`
@@ -162,10 +183,16 @@ something weak — AES-CBC without a MAC, or SHA-1 for a digest.
 | Request signing | HMAC-SHA-256 |
 | Dual signature | ECDSA P-256 |
 
-The client's signing key pair is generated at registration with
-`extractable = false`. An injected script could *ask* for a signature but cannot
-read the key out — the damage is bounded by how long the page is open, instead
-of being permanent.
+The client's signing key pair is generated with `extractable = false`. An
+injected script could *ask* for a signature but cannot read the key out — the
+damage is bounded by how long the page is open, instead of being permanent.
+
+That property has a consequence worth stating: the private key cannot be moved
+between browsers, so a user signing in somewhere new has no key there. The
+client generates a fresh pair after the second factor succeeds and enrols the
+public half via `POST /auth/device-key`. Enrolment is gated on a completed MFA
+login, which is exactly what the key ends up attesting to. The backend rejects
+any JWK carrying a `d` parameter — that would mean a private key was sent.
 
 ### The checkout flow (SET-inspired)
 

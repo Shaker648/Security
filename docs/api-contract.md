@@ -81,6 +81,27 @@ The challenge id is single-use. `session` is:
 the body, not in a cookie, because the client must be able to read it and the
 refresh cookie must not be readable.
 
+### `POST /auth/device-key`
+
+```jsonc
+// request
+{ "publicKeyJwk": { "kty": "EC", "crv": "P-256", "x": "…", "y": "…" } }
+```
+
+Responds `204`. Authenticated and signed like any other endpoint, so enrolment
+is only possible after a completed second-factor login — that is exactly what
+the key ends up attesting to.
+
+The key pair is created at registration, but a user signing in from a second
+browser has no key there: the private half is generated non-extractable and
+never leaves the machine that made it. The client therefore generates a fresh
+pair after MFA succeeds and enrols the public half here.
+
+The backend must reject anything that is not an EC P-256 **public** key — in
+particular a JWK carrying a `d` parameter, which would mean a private key was
+sent. Storing multiple keys per account (one per browser) is the intended
+model; the checkout signature is verified against any enrolled key.
+
 ### `POST /auth/refresh`
 
 Takes the `sc_refresh` cookie and returns the same body as `/auth/mfa/verify`.

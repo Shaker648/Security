@@ -24,6 +24,8 @@ import type { Role } from '../security/rbac';
 
 interface AuthValue {
   session: Session | null;
+  /** False until the boot-time refresh attempt has settled. */
+  ready: boolean;
   role: Role | null;
   /** Non-extractable ECDSA key used for the checkout dual signature. */
   signingKey: CryptoKey | null;
@@ -40,8 +42,10 @@ const AuthContext = createContext<AuthValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSessionState] = useState<Session | null>(getSession());
+  const [ready, setReady] = useState(false);
   const [idleWarningSeconds, setIdleWarningSeconds] = useState<number | null>(null);
   const [lastSignOutReason, setLastSignOutReason] = useState<string | null>(null);
+  const [signingKey, setSigningKey] = useState<CryptoKey | null>(null);
   const keyPairRef = useRef<CryptoKeyPair | null>(null);
   const watcherRef = useRef<IdleWatcher | null>(null);
 
@@ -53,9 +57,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       clearSession();
       keyPairRef.current = null;
+      setSigningKey(null);
       setLastSignOutReason(reason ?? null);
       setIdleWarningSeconds(null);
     }
+  }, []);
+
+  /*
+   * Nothing survives a page reload in memory, which is the whole point of
+   * where the access token is kept — but it would be a poor experience if
+   * refreshing the page signed the user out. The HttpOnly refresh cookie is
+   * what bridges that gap: on boot we make one attempt to exchange it for a
+   * new access token. If there is no cookie, or it has been revoked, the
+   * attempt fails quietly and the user simply starts signed out.
+   *
+   * With the mock backend this always fails, because the mock keeps its issued
+   * tokens in memory and the reload clears them too. Against the real service
+   * the session is restored.
+   */
+  useEffect(() => {
+    let cancelled = false;
+    if (getSession()) {
+      setReady(true);
+      return;
+    }
+    void refreshSession().finally(() => {
+      if (!cancelled) setReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Idle and absolute timeout only run while there is something to protect.
@@ -115,9 +146,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const completeLogin = useCallback(async (challengeId: string, code: string) => {
     await api.verifyMfa(challengeId, code);
-    if (!keyPairRef.current) {
-      keyPairRef.current = await generateSigningKeyPair();
-    }
+
+    // Enrol a signing key for this browser. Registration created one, but a
+    // sign-in from a different browser has no key there, and the private half
+    // is deliberately not transferable.
+    const pair = keyPairRef.current ?? (await generateSigningKeyPair());
+    keyPairRef.current = pair;
+    await api.registerDeviceKey(await crypto.subtle.exportKey('jwk', pair.publicKey));
+
+    setSigningKey(pair.privateKey);
     setLastSignOutReason(null);
   }, []);
 
@@ -129,8 +166,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthValue>(
     () => ({
       session,
+      ready,
       role: session?.role ?? null,
-      signingKey: keyPairRef.current?.privateKey ?? null,
+      signingKey,
       idleWarningSeconds,
       beginLogin,
       completeLogin,
@@ -139,7 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lastSignOutReason,
       staySignedIn,
     }),
-    [session, idleWarningSeconds, beginLogin, completeLogin, registerAccount, signOut, lastSignOutReason, staySignedIn],
+    [session, ready, signingKey, idleWarningSeconds, beginLogin, completeLogin, registerAccount, signOut, lastSignOutReason, staySignedIn],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -127,7 +127,37 @@ The absolute limit is checked independently of the idle one — a session past
 `hardExpiresAt` is expired even with a fresh access token, and `needsRefresh`
 returns false past that point rather than trying to renew a dead session.
 
-## 5. Defects found and fixed during testing
+## 5. Browser walkthrough
+
+The Vitest suite runs in jsdom, which does not enforce CSP, does not apply
+cookie flags, and does not run a real Web Crypto-backed page. A scripted
+walkthrough in Chromium (Playwright) covers what jsdom cannot. Fifteen steps,
+all passing against `npm run dev`:
+
+1. Catalogue loads and renders four products
+2. The hostile supplier note renders as text — no `img` element is created
+3. Adding to the basket works while signed out
+4. `/checkout` sends an anonymous user to the sign-in screen
+5. A wrong password gives the generic "e-mail or password is incorrect"
+6. A correct password advances to the second-factor step, never to a session
+7. A wrong TOTP code is rejected
+8. A valid TOTP code completes the login
+9. **Nothing has been written to `localStorage` or `sessionStorage`**, and the
+   `sc_csrf` cookie is present
+10. The audit-log link is not rendered for a customer
+11. Navigating to `/admin/audit` as a customer shows the permission refusal
+12. A full checkout with a valid card is authorised end to end
+13. The order list shows only the last four digits, never the full PAN
+14. A card failing the Luhn check is refused before any request is sent
+15. An admin signs in and sees audit entries for `login`, `mfa` and
+    `order:create`
+
+A separate check runs the **production** bundle under `npm run preview`, which
+serves it with the strict policy — `script-src 'self'`, no `unsafe-inline`. The
+app boots and renders with **no CSP violations**, which is the check that
+matters: the dev server necessarily runs a relaxed script policy (see defect 5).
+
+## 6. Defects found and fixed during testing
 
 Recorded because they are the honest answer to "what did the tests actually do
 for you".
@@ -139,21 +169,34 @@ for you".
 | 3 | The mock backend was reachable from the production module graph via a static import in `LoginPage` | Bundle inspection after `npm run build` | Moved to a dynamic `import()` inside the `import.meta.env.DEV` guard, so the fake backend is never in the production graph rather than relying on tree-shaking |
 | 4 | Test helper spread `init` over the default headers and silently dropped `Content-Type` whenever a case set `Retry-After` | `client.test.ts` 429 case failing with the wrong error kind | Merge headers instead of replacing them |
 
-Defects 1 and 3 were real weaknesses in the module. Defect 2 would have made two
-sanitiser rules silently ineffective — the kind of bug that leaves a control
-looking present in review while doing nothing.
+The browser walkthrough then found four more that no amount of jsdom testing
+would have surfaced:
 
-## 6. Not covered
+| # | Defect | Found by | Fix |
+| --- | --- | --- | --- |
+| 5 | The strict CSP blocked the inline preamble the React plugin injects for hot reloading, so `npm run dev` rendered a **blank page** in Chromium | Step 1 of the walkthrough | Split the policy: dev allows inline scripts, `preview` and production do not. The fallback meta tag is now injected into the built HTML only, since a meta policy cannot vary by environment |
+| 6 | The mock looked up its user map — keyed by e-mail — with a user id, so **every authenticated request returned 401** | Step 12, traced by logging response codes | Added `findUserById`; used consistently |
+| 7 | Signing in on a browser that did not perform the registration left no signing key enrolled, so checkout failed with 409 | Step 12 | Added `POST /auth/device-key`: after MFA succeeds the client generates a pair and enrols the public half. Documented in the API contract |
+| 8 | A page reload ended the session, because the access token is in memory and nothing tried to restore it | Step 11, when a hard navigation unexpectedly showed the login screen | Boot-time single silent refresh against the HttpOnly cookie, with a `ready` flag so guards do not flash the login screen first |
+
+Defects 1, 3, 7 and 8 were real weaknesses in the module. Defect 2 would have
+made two sanitiser rules silently ineffective — the kind of bug that leaves a
+control looking present in review while doing nothing. Defect 5 is the one worth
+dwelling on: the policy was correct and the application was correct, and the
+combination was still broken. It is a good illustration of why a security header
+has to be tested in a browser rather than reviewed on paper.
+
+## 7. Not covered
 
 - **Live end-to-end against the backend service.** Everything here runs against
   the mock, which implements the server half of each control. The mock proves
   the client behaves correctly against a *conforming* server; it cannot prove
   the real server conforms. That is Phase 4 integration work.
-- **Browser matrix.** Tests run in jsdom with Node's Web Crypto. Cookie
-  `SameSite` handling and CSP enforcement are browser behaviours jsdom does not
-  reproduce at all, so neither is covered by anything in section 2. Both still
-  need checking by hand in a real browser before the demo — this is the largest
-  gap in the current suite.
+- **Browser matrix.** The walkthrough in section 5 runs in Chromium only.
+  Firefox and Safari are unchecked. CSP enforcement is now covered there;
+  cookie `SameSite` behaviour still is not, because the mock sets its cookies
+  from `document.cookie` and cannot set `HttpOnly` at all — that flag can only
+  be verified against the backend role's real service.
 - **Performance and load.** Out of scope for this role.
 - **Automated dependency scanning.** `npm audit` in CI is DevOps work scheduled
   for Phase 4.

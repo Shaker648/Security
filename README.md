@@ -56,6 +56,12 @@ demonstrable on its own. Seeded accounts, all with the password
 The second-factor step uses a real TOTP implementation; the **Show demo code**
 button on the sign-in screen prints the code that is currently valid.
 
+Note for the demo: reloading the page signs you out while the mock is in use.
+The access token is held in memory by design and is normally restored from the
+HttpOnly refresh cookie on boot, but the mock keeps its issued tokens in memory
+too, so a reload clears both sides. Navigate with the links rather than the
+address bar.
+
 To point the same client at the real backend service instead:
 
 ```bash

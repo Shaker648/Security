@@ -4,18 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>SafeCart</title>
-
-    <!--
-      Fallback policy. The authoritative CSP is the response header set by the
-      reverse proxy (see docs/api-contract.md, section 7). This meta tag only
-      covers the case where the bundle is opened from a file server that does
-      not add the header, e.g. a local marking copy.
-    -->
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.safecart.local; frame-ancestors 'none'; form-action 'self'; base-uri 'self'; object-src 'none'"
-    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="referrer" content="no-referrer" />
+    <!--
+      The Content-Security-Policy meta tag is injected into the built HTML by
+      the cspMetaOnBuild plugin in vite.config.ts, and only there. The
+      authoritative policy is the response header; see the comment on
+      cspDirectives for why the dev and production policies differ.
+    -->
   </head>
   <body>
     <div id="root"></div>

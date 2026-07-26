@@ -14,8 +14,13 @@ import { useAuth } from './AuthContext';
  */
 
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { session } = useAuth();
+  const { session, ready } = useAuth();
   const location = useLocation();
+
+  // Waiting on the boot-time refresh. Without this a reload of a protected
+  // page would bounce to the login screen for a moment before the restored
+  // session arrived.
+  if (!ready) return <p>Restoring your session…</p>;
 
   if (!session) {
     // Remember where they were headed, but only the path — carrying a full URL
@@ -32,8 +37,9 @@ export function RequirePermission({
   permission: Permission;
   children: ReactNode;
 }) {
-  const { session, role } = useAuth();
+  const { session, role, ready } = useAuth();
 
+  if (!ready) return <p>Restoring your session…</p>;
   if (!session) return <Navigate to="/login" replace />;
   if (!can(role, permission)) {
     return (

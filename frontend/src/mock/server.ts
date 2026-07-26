@@ -57,6 +57,7 @@ interface MockSession {
   hardExpiresAt: number;
 }
 
+/** Keyed by e-mail. Use findUserById when you have a userId instead. */
 const users = new Map<string, MockUser>();
 const sessionsByToken = new Map<string, MockSession>();
 const refreshTokens = new Map<string, { userId: string; used: boolean }>();
@@ -123,6 +124,13 @@ async function pbkdf2(password: string, saltHex: string): Promise<string> {
   return toBase64(bits);
 }
 
+function findUserById(userId: string): MockUser | null {
+  for (const user of users.values()) {
+    if (user.userId === userId) return user;
+  }
+  return null;
+}
+
 function currentUser(headers: Headers): MockUser | null {
   const auth = headers.get('Authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
@@ -132,7 +140,7 @@ function currentUser(headers: Headers): MockUser | null {
     sessionsByToken.delete(token);
     return null;
   }
-  return users.get(session.userId) ?? null;
+  return findUserById(session.userId);
 }
 
 /** Server half of the request-signing scheme in api/client.ts. */
@@ -377,7 +385,7 @@ async function route(path: string, method: string, headers: Headers, bodyText: s
     if (!challenge || challenge.expiresAt < Date.now()) {
       return json({ error: 'invalid_challenge' }, 401);
     }
-    const user = [...users.values()].find((u) => u.userId === challenge.userId);
+    const user = findUserById(challenge.userId);
     if (!user || !(await verifyTotp(user.totpSecret, String(body.code ?? '')))) {
       record(user?.email ?? 'unknown', 'mfa', 'denied', 'wrong or expired code');
       return json({ error: 'invalid_code' }, 401);
@@ -404,7 +412,7 @@ async function route(path: string, method: string, headers: Headers, bodyText: s
     }
 
     entry.used = true;
-    const user = [...users.values()].find((u) => u.userId === entry.userId);
+    const user = findUserById(entry.userId);
     if (!user) return json({ error: 'invalid_refresh' }, 401);
     return json(issueSession(user));
   }
@@ -418,6 +426,19 @@ async function route(path: string, method: string, headers: Headers, bodyText: s
   if (!signature.ok) {
     record(user.email, `${method} ${path}`, 'denied', signature.reason);
     return json({ error: 'bad_signature' }, 401);
+  }
+
+  if (path === '/auth/device-key' && method === 'POST') {
+    const jwk = body.publicKeyJwk as JsonWebKey | undefined;
+    // Only an EC P-256 public key is accepted, and only after the second
+    // factor — enrolment inherits the strength of the login it happened under.
+    if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y || jwk.d) {
+      record(user.email, 'device-key', 'denied', 'malformed or non-public key offered');
+      return json({ error: 'invalid_key' }, 400);
+    }
+    user.publicKeyJwk = jwk;
+    record(user.email, 'device-key', 'allowed', 'signing key enrolled for this browser');
+    return new Response(null, { status: 204 });
   }
 
   if (path === '/auth/logout' && method === 'POST') {
