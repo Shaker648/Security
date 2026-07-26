@@ -1,0 +1,319 @@
+# Frontend / API security module — design and implementation
+
+Phase 3 deliverable for the Frontend/API Security role.
+
+---
+
+## 1. Scope of this role
+
+This module is everything that runs in the customer's browser plus the layer
+that talks to the API. Concretely:
+
+- how a session is established, stored, renewed and ended
+- what leaves the browser, in what form, and to whom
+- how untrusted data coming *back* is handled before it reaches a component
+- what the interface exposes to the other two roles
+
+What is explicitly **not** in scope, and why it matters that it is stated:
+authorisation decisions, password storage, and anything that must survive an
+attacker with devtools open. Those belong to the backend. The single most
+important design assumption in this module is that **the client is not a trust
+boundary**. Every control here is either defence in depth behind a server-side
+control, or protection of the *user* against a hostile page — never protection
+of the *system* against a hostile user.
+
+## 2. Architecture
+
+```
+                         browser
+  ┌──────────────────────────────────────────────────────────┐
+  │  pages/        Login  Register  Catalog  Checkout  Orders │
+  │                Audit                                      │
+  │                     │ (no page calls fetch directly)      │
+  │  app/          AuthContext · BasketContext · route guards │
+  │                     │                                     │
+  │  api/          client.ts ── errors.ts ── schemas.ts       │
+  │                     │                                     │
+  │  security/     tokenStore  idle  csrf  crypto  payment    │
+  │                sanitize  password  validate  rbac         │
+  └─────────────────────┬────────────────────────────────────┘
+                        │ HTTPS, signed requests
+        ┌───────────────┴────────────────┐
+        │  reverse proxy (DevOps role)   │  TLS, CSP, HSTS, WAF, rate limit
+        └───────────────┬────────────────┘
+                        │
+        ┌───────────────┴────────────────┐      ┌────────────────────┐
+        │  API service (Backend role)    │─────▶│  Payment gateway   │
+        └────────────────────────────────┘      └────────────────────┘
+```
+
+The one structural rule is that **no component calls `fetch` directly**. Every
+request goes through `api/client.ts`. That is what makes the transport rules
+properties of the system rather than things each developer has to remember: a
+new page gets TLS enforcement, the CSRF header, request signing, a timeout,
+refresh handling and response validation without asking for any of it.
+
+## 3. Session handling
+
+### Where the token lives
+
+The access token is held in a module-scoped variable in
+`src/security/tokenStore.ts` and nowhere else. Not `localStorage`, not
+`sessionStorage`, not a readable cookie.
+
+The reasoning is about what an XSS is worth. Anything in web storage is readable
+by any script on the origin and survives the tab closing, so one injection
+yields a token that keeps working afterwards. A token in a closure means an
+injected script has to run *while the tab is open*, and what it steals dies with
+the page. It does not prevent the theft; it collapses the window.
+
+The refresh token is never visible to this code at all — it is an `HttpOnly`
+cookie, so JavaScript cannot read it even in principle. That split (short-lived
+readable access token, long-lived unreadable refresh token) is the reason the
+design works.
+
+`tests/session.test.ts` asserts the token is absent from both storages and from
+`document.cookie`, and a source scan asserts nothing in `src/` ever calls
+`setItem`. That second test exists because the natural way to add a "remember
+me" feature would quietly undo the whole design.
+
+### Two clocks
+
+| Clock | Limit | Purpose |
+| --- | --- | --- |
+| Idle | 15 min, with a warning at 13 | Shared machines — a library or campus PC |
+| Absolute | 8 hours from login | A stolen session cannot be kept alive indefinitely by scripted activity |
+
+Implemented in `src/security/idle.ts`. The warning matters for usability: a user
+part-way through a checkout form should not be signed out mid-typing without
+being offered the chance to stay.
+
+### Renewal
+
+Access tokens last ten minutes. `AuthContext` renews about thirty seconds early
+so a click during checkout does not hit a 401 and bounce the user to the login
+screen.
+
+The refresh call is **single-flight**. Refresh tokens rotate on every use, so if
+three requests hit 401 simultaneously and each fired its own refresh, the second
+would present an already-spent token; the backend correctly treats that as
+replay and kills every session for the user. A shared promise
+(`refreshSession` in `api/client.ts`) means the user is not logged out for being
+too quick. This is a case where a security mechanism on the server (rotation
+with reuse detection) forces a specific structure on the client, and getting it
+wrong looks like a random-logout bug rather than a security bug —
+`tests/client.test.ts` pins it.
+
+## 4. Cross-site request forgery
+
+Double-submit cookie, in `src/security/csrf.ts`. The backend sets a readable
+`sc_csrf` cookie; the client echoes it in `X-CSRF-Token` on POST/PUT/PATCH/
+DELETE; the server rejects a mismatch. An attacker's page can cause the cookie
+to be sent but the same-origin policy stops it reading the value, so it cannot
+produce the header.
+
+`SameSite=Strict` on the session cookies already blocks most of this class. The
+token is kept as a second layer because SameSite behaviour varies between
+browsers and does not help against a hostile same-site subdomain.
+
+Two small decisions worth defending:
+
+- The client **fails closed**: a state-changing request with no CSRF cookie is
+  not sent at all. It would only earn a 403, but failing locally makes the bug
+  obvious during development rather than at demo time.
+- The cookie reader validates the value's shape before returning it. A blank
+  value is treated as absent, because an empty header can look like a valid
+  match to a careless server-side string comparison.
+
+## 5. Cross-site scripting
+
+React escapes anything interpolated into JSX, so the ordinary render path is
+safe by default. The risks are the places React does *not* escape.
+
+- **No raw HTML sinks.** `dangerouslySetInnerHTML` and `innerHTML` assignment
+  appear nowhere in `src/`. This is enforced by a source scan in
+  `tests/sanitize.test.ts` rather than by convention, so it fails the moment
+  someone adds one.
+- **URL handling.** `safeUrl` in `src/security/sanitize.ts` allow-lists
+  `http:`, `https:` and `mailto:` and resolves relative URLs. It strips the
+  characters browsers ignore while parsing a scheme first, because
+  `java\tscript:alert(1)` is a working bypass against a naive `startsWith`
+  check. Sixteen cases in the test file, including the obfuscated forms.
+- **Third-party text.** The catalogue carries supplier-supplied notes — the
+  most plausible stored-XSS vector in this app, since it is the field an
+  attacker gets to write by compromising a supplier account. `tests/xss.test.tsx`
+  renders a real hostile note through the real component and asserts the payload
+  appears as text, that no `<img>` element was created, and that the handler did
+  not run.
+- **CSP as the backstop.** `script-src 'self'` with no `unsafe-inline` means an
+  injected inline script does not execute even if all of the above failed.
+
+## 6. Cryptography in the browser
+
+Everything uses the Web Crypto API; no cipher is hand-rolled. `security/crypto.ts`
+exists to fix the algorithm parameters in one place so a page cannot request
+something weak — AES-CBC without a MAC, or SHA-1 for a digest.
+
+| Purpose | Algorithm |
+| --- | --- |
+| Payment envelope content | AES-256-GCM, 96-bit IV, 128-bit tag |
+| Content-key wrapping | RSA-OAEP, SHA-256, 2048-bit gateway key |
+| Order/payment digests | SHA-256 |
+| Request signing | HMAC-SHA-256 |
+| Dual signature | ECDSA P-256 |
+
+The client's signing key pair is generated at registration with
+`extractable = false`. An injected script could *ask* for a signature but cannot
+read the key out — the damage is bounded by how long the page is open, instead
+of being permanent.
+
+### The checkout flow (SET-inspired)
+
+The problem: the merchant needs to know what was ordered but has no business
+knowing the card number, and the gateway needs the card number but has no
+business knowing the basket. Sending both to the merchant and trusting them to
+forward is what puts a merchant in PCI-DSS scope in the first place.
+
+Following the dual-signature construction from SET:
+
+```
+OI   = order info (basket, total, address)
+PI   = payment info (PAN, expiry, CVV, holder)
+
+OIMD = SHA-256(OI)
+PIMD = SHA-256(PI)
+POMD = SHA-256(PIMD ‖ OIMD)
+dual signature = ECDSA_sign(client private key, POMD)
+```
+
+The merchant gets OI, PIMD and the signature. It recomputes OIMD itself,
+concatenates, hashes, and verifies — proving the customer authorised *this*
+basket, without ever seeing the card data. PI is sealed under the gateway's RSA
+key; the gateway performs the mirror-image check with OIMD, which stops a
+dishonest merchant pairing a customer's card authorisation with a different
+order.
+
+`tests/payment.test.ts` demonstrates each property: the PAN and holder name do
+not appear anywhere in the serialised payload; verification succeeds for an
+untouched payload and fails if the merchant edits the total, splices in another
+payment digest, or presents a different customer key; the gateway can open PI
+and sees the order digest but not the basket or address; two envelopes for the
+same card differ; and altering one ciphertext byte makes the GCM tag check fail.
+
+**Honest deviations from real SET**, because they matter for the evaluation:
+
+1. Real SET binds the signature to an X.509 certificate issued to the cardholder
+   by their bank. We have no CA, so the key pair is generated in the browser at
+   sign-up. That authenticates the *session*, not the cardholder's bank identity.
+2. Real SET uses RSA throughout. We use ECDSA P-256 for the signature because
+   Web Crypto supports it natively at a much smaller key size.
+3. A production system would put the key in hardware via WebAuthn rather than in
+   page memory. Non-extractable is a meaningful improvement over an extractable
+   key, but it is not a secure element.
+
+### Card data lifetime
+
+The card fields exist only in the checkout component's state, are never put in
+the basket context, never logged, and the state is cleared the moment the
+envelope is built rather than waiting for unmount. The CVV field is
+`autocomplete="off"` rather than `cc-csc` — it must never be filled from a saved
+profile or retained by the browser.
+
+## 7. Authentication UI
+
+- **Two steps, always.** A correct password yields a challenge id, never a
+  session. The client rejects a login response that skips the second factor as a
+  downgrade attempt.
+- **No enumeration.** "E-mail or password is incorrect" covers both cases; the
+  registration screen shows the same "check your inbox" message whether or not
+  the address was already registered.
+- **Password policy follows NIST SP 800-63B** rather than the older "one upper,
+  one digit, one symbol" rules — those mostly push users towards predictable
+  substitutions. `security/password.ts` enforces a 12-character minimum, screens
+  against common passwords *including padded and repeated variants*, blocks
+  values derived from the user's own e-mail address, and scores the rest by
+  entropy with penalties for repetition and keyboard runs.
+  The meter shows the specific reason a password was rejected, because a bare
+  "too weak" pushes people towards the smallest change that clears the bar —
+  usually appending `1!`.
+- **Rate-limit feedback.** A 429 is surfaced with the wait time rather than
+  looking like another wrong password.
+
+## 8. Handling responses
+
+Input validation is a usability feature. **Response validation is the security
+control**, and it is the part of this module that is least obvious.
+
+Every endpoint has a schema (`api/schemas.ts`) checked on arrival. A 200 whose
+body is the wrong shape is discarded as `malformed-response` rather than handed
+to a component. This blocks a compromised or spoofed API from feeding the UI a
+number where a string was expected, an unexpected role string, or an
+unbounded list that locks the render loop. The `object` validator drops unknown
+keys rather than passing them through.
+
+Error text is never taken from the server either. The client maps the status
+code to one of a fixed set of strings, because a raw database error
+(`duplicate key value violates unique constraint users_email_key`) leaks schema
+detail and can confirm an account exists. Field-level errors are accepted only
+as a flat object of short plain strings; entries containing markup, over-long
+values, or non-identifier keys are dropped.
+
+Also enforced: a 512 KB response cap, a `Content-Type: application/json` check,
+a 10-second timeout via `AbortController`, and `redirect: 'error'` so a 30x from
+an API endpoint never replays the `Authorization` header to another host.
+
+## 9. Access control in the UI
+
+`security/rbac.ts` holds the same permission table as the backend. Roles are
+listed in full with no inheritance chain — a hierarchy is tidier to write but
+makes it easy to widen a low role by accident, and least privilege is easier to
+audit when it is explicit.
+
+The file opens with a comment stating that this decides what the UI *draws*, not
+what the user is *allowed to do*. Hiding the admin link stops a customer
+stumbling into a page that will only error; it is not a boundary, because anyone
+can edit the bundle. The boundary is the API, and `docs/api-contract.md` section
+6 requires every endpoint to enforce its own permission.
+
+The orders page filters by ownership a second time even though the server
+already did. If a backend change ever widened that query by accident, a customer
+still would not see another customer's order.
+
+## 10. Testing approach
+
+149 cases in `frontend/tests/`. Two things were deliberate:
+
+- **Negative tests carry the weight.** Asserting that a control works is easy;
+  asserting that it cannot be bypassed is the useful part. Roughly two thirds of
+  the cases assert a refusal — a rejected URL scheme, a failed signature
+  verification, a dropped field error, a discarded response.
+- **Two tests guard design decisions rather than behaviour**: the source scan
+  for raw HTML sinks, and the scan for web-storage writes. They fail when
+  someone undoes a decision, which is when a design comment is least likely to
+  be read.
+
+Full results in `docs/test-report.md`.
+
+## 11. Known limitations
+
+Stated plainly, because being able to say what a system does *not* protect
+against is part of understanding it.
+
+1. **CSP still allows `style-src 'unsafe-inline'`.** React injects inline
+   styles. Removing it needs a nonce-based build step; until then an injected
+   style is a live vector for data exfiltration via CSS selectors.
+2. **The signing key is in page memory, not hardware.** Non-extractable bounds
+   the damage but does not eliminate it. WebAuthn is the proper answer.
+3. **TOTP is phishable.** The code is a bearer value with a 30-second life; a
+   convincing proxy page collects it and uses it. Only origin-bound WebAuthn
+   actually fixes this. We implemented TOTP because it is what the syllabus
+   covers and it is what most real deployments use, not because it is best.
+4. **Request signing does not protect against a compromised client.** An XSS
+   with the session's signing secret can sign whatever it likes. It protects
+   against interception and replay, not against code running on the page.
+5. **The mock backend is not a security control.** It implements the server half
+   of these mechanisms so the negative tests have something to assert against.
+   The real guarantees only exist once the backend role's service enforces them.
+6. **No integrity checking of the bundle itself.** A compromised CDN or build
+   pipeline defeats everything above. Subresource Integrity and a signed build
+   are DevOps work scheduled for Phase 4.
