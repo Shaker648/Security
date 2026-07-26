@@ -1,5 +1,6 @@
 /**
- * In-browser stand-in for the backend and payment gateway.
+ * In-browser stand-in for the airline backend, the payment gateway, and the
+ * boarding-pass signing service.
  *
  * The three roles are being built in parallel, so the frontend cannot wait for
  * a running server to be demonstrable. This module installs a fetch
@@ -9,8 +10,10 @@
  *   - the CSRF token check
  *   - HMAC signature verification with nonce replay rejection
  *   - login rate limiting with Retry-After
- *   - the merchant-side dual-signature verification
+ *   - the airline-side dual-signature verification
  *   - refresh-token rotation, and session kill on reuse of a spent token
+ *   - the permission check on every authorised endpoint
+ *   - ECDSA signing of boarding passes
  *
  * Implementing the server side here is what makes the negative tests possible:
  * a test can strip a header and assert the request is refused. When the
@@ -22,13 +25,14 @@
  */
 
 import { canonicalRequest } from '../api/client';
-import { hmacSha256Hex, randomToken, sha256Hex } from '../security/crypto';
+import { hmacSha256Hex, randomToken, sha256Hex, signMessage } from '../security/crypto';
 import { toBase64, utf8ToBytes } from '../security/encoding';
 import { CSRF_COOKIE, CSRF_HEADER } from '../security/csrf';
 import { importPublicJwk } from '../security/crypto';
-import { verifyAsMerchant, type DualSignedPayment } from '../security/payment';
+import { verifyAsAirline, type DualSignedPayment } from '../security/payment';
+import { boardingPassPayload, type UnsignedBoardingPass } from '../security/boardingPass';
+import { can, canCheckIn, canOpenBooking, type Permission, type Role } from '../security/rbac';
 import { generateTotp, verifyTotp } from './totp';
-import type { Role } from '../security/rbac';
 
 const CLOCK_SKEW_MS = 60_000;
 const LOGIN_WINDOW_MS = 60_000;
@@ -57,24 +61,21 @@ interface MockSession {
   hardExpiresAt: number;
 }
 
-/** Keyed by e-mail. Use findUserById when you have a userId instead. */
-const users = new Map<string, MockUser>();
-const sessionsByToken = new Map<string, MockSession>();
-const refreshTokens = new Map<string, { userId: string; used: boolean }>();
-const challenges = new Map<string, { userId: string; expiresAt: number }>();
-const seenNonces = new Map<string, number>();
-const loginAttempts = new Map<string, number[]>();
-const orders: OrderRecord[] = [];
-const auditLog: AuditRecord[] = [];
-
-interface OrderRecord {
-  orderId: string;
+interface BookingRecord {
+  pnr: string;
   ownerId: string;
-  status: 'pending' | 'authorised' | 'declined' | 'refunded';
+  flightNo: string;
+  origin: string;
+  destination: string;
+  departsAt: string;
+  passengerName: string;
+  status: 'confirmed' | 'checked_in' | 'boarded' | 'cancelled';
+  seat?: string;
   totalMinor: number;
   currency: 'EGP' | 'USD' | 'EUR';
-  placedAt: string;
+  bookedAt: string;
   cardLast4: string;
+  passportLast3?: string;
 }
 
 interface AuditRecord {
@@ -86,8 +87,24 @@ interface AuditRecord {
   detail: string;
 }
 
+/** Keyed by e-mail. Use findUserById when you have a userId instead. */
+const users = new Map<string, MockUser>();
+const sessionsByToken = new Map<string, MockSession>();
+const refreshTokens = new Map<string, { userId: string; used: boolean }>();
+const challenges = new Map<string, { userId: string; expiresAt: number }>();
+const seenNonces = new Map<string, number>();
+const loginAttempts = new Map<string, number[]>();
+const bookings: BookingRecord[] = [];
+const boardingPasses = new Map<string, UnsignedBoardingPass & { signature: string }>();
+const auditLog: AuditRecord[] = [];
+
 let gatewayKeyPair: CryptoKeyPair | null = null;
+let airlineKeyPair: CryptoKeyPair | null = null;
 let csrfToken = '';
+let checkInSequence = 0;
+
+const GATEWAY_KEY_ID = 'gw-2026-01';
+const AIRLINE_KEY_ID = 'sg-bp-2026-01';
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -143,6 +160,21 @@ function currentUser(headers: Headers): MockUser | null {
   return findUserById(session.userId);
 }
 
+/**
+ * The server-side permission check.
+ *
+ * It deliberately shares the grant table with the client rather than keeping a
+ * second copy: two tables drift, and a drifted authorisation table is worse
+ * than one table in the wrong place. In the real system the table lives on the
+ * server and the client mirrors it — see docs/api-contract.md, section 6, which
+ * is the version the backend role implements against.
+ */
+function denyUnless(user: MockUser, permission: Permission, action: string): Response | null {
+  if (can(user.role, permission)) return null;
+  record(user.email, action, 'denied', `role ${user.role} does not carry ${permission}`);
+  return json({ error: 'forbidden' }, 403);
+}
+
 /** Server half of the request-signing scheme in api/client.ts. */
 async function signatureValid(
   headers: Headers,
@@ -154,9 +186,9 @@ async function signatureValid(
   const session = sessionsByToken.get(auth.startsWith('Bearer ') ? auth.slice(7) : '');
   if (!session) return { ok: false, reason: 'no session' };
 
-  const timestamp = Number(headers.get('X-SC-Timestamp'));
-  const nonce = headers.get('X-SC-Nonce') ?? '';
-  const signature = headers.get('X-SC-Signature') ?? '';
+  const timestamp = Number(headers.get('X-SG-Timestamp'));
+  const nonce = headers.get('X-SG-Nonce') ?? '';
+  const signature = headers.get('X-SG-Signature') ?? '';
 
   if (!Number.isFinite(timestamp) || !nonce || !signature) {
     return { ok: false, reason: 'missing signature headers' };
@@ -216,7 +248,7 @@ function issueSession(user: MockUser): {
 
   const refresh = randomToken(32);
   refreshTokens.set(refresh, { userId: user.userId, used: false });
-  setCookie('sc_refresh', refresh);
+  setCookie('sg_refresh', refresh);
 
   return {
     accessToken,
@@ -233,7 +265,7 @@ function issueSession(user: MockUser): {
 }
 
 /**
- * The real backend sets sc_refresh as HttpOnly, which a document.cookie write
+ * The real backend sets sg_refresh as HttpOnly, which a document.cookie write
  * cannot reproduce. The mock keeps it readable purely because it has no other
  * way to persist it; the client code never reads it, which is the point.
  */
@@ -241,43 +273,103 @@ function setCookie(name: string, value: string): void {
   document.cookie = `${name}=${encodeURIComponent(value)}; path=/; SameSite=Strict`;
 }
 
+const PNR_ALPHABET = 'ABCDEFGHIJKLMNPQRSTUVWXYZ23456789';
+
+/** Six characters, with the visually confusable ones left out. */
+function newPnr(): string {
+  let out = '';
+  for (const byte of crypto.getRandomValues(new Uint8Array(6))) {
+    out += PNR_ALPHABET[byte % PNR_ALPHABET.length];
+  }
+  return bookings.some((b) => b.pnr === out) ? newPnr() : out;
+}
+
+function assignSeat(sequence: number): string {
+  const row = 1 + Math.floor((sequence - 1) / 6);
+  return `${row}${'ABCDEF'[(sequence - 1) % 6]}`;
+}
+
+/** Deterministic so a flight always shows the same gate across a demo. */
+function gateFor(flightNo: string): string {
+  let hash = 0;
+  for (const ch of flightNo) hash = (hash * 31 + ch.charCodeAt(0)) % 997;
+  return `${'ABCD'[hash % 4]}${(hash % 12) + 1}`;
+}
+
+/** Timestamps must match the schema's millisecond format exactly. */
+function isoAt(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, '.000Z');
+}
+
 /* ------------------------------------------------------------------ */
 /* Seed data                                                           */
 /* ------------------------------------------------------------------ */
 
-const CATALOG = [
+/** Departures relative to now, so the demo never shows a schedule in the past. */
+function inHours(hours: number): string {
+  return isoAt(Date.now() + hours * 3600_000);
+}
+
+const FLIGHTS = [
   {
-    sku: 'SC-1001',
-    name: 'Hardware security key (USB-C)',
-    description: 'FIDO2 / WebAuthn authenticator with tamper-evident housing.',
-    priceMinor: 129000,
+    flightNo: 'SG204',
+    origin: 'CAI',
+    destination: 'DXB',
+    departsAt: inHours(6),
+    arrivesAt: inHours(9.5),
+    aircraft: 'Airbus A320neo',
+    fareMinor: 742000,
     currency: 'EGP' as const,
-    supplierNote: 'Ships in 2 days',
+    seatsAvailable: 42,
+    operatorNote: 'Gate closes 20 minutes before departure',
   },
   {
-    sku: 'SC-1002',
-    name: 'Privacy screen filter 14"',
-    description: 'Reduces shoulder-surfing on laptops used in public spaces.',
-    priceMinor: 48500,
+    flightNo: 'SG311',
+    origin: 'CAI',
+    destination: 'LHR',
+    departsAt: inHours(11),
+    arrivesAt: inHours(16),
+    aircraft: 'Boeing 787-9',
+    fareMinor: 1435000,
     currency: 'EGP' as const,
+    seatsAvailable: 18,
     // Deliberately hostile value. It is served as-is so the stored-XSS test in
-    // tests/xss.test.ts has something real to assert against, and so the demo
+    // tests/xss.test.tsx has something real to assert against, and so the demo
     // can show it rendering as text rather than executing.
-    supplierNote: '<img src=x onerror="alert(document.cookie)">Best seller',
+    operatorNote: '<img src=x onerror="alert(document.cookie)">Extra legroom available',
   },
   {
-    sku: 'SC-1003',
-    name: 'Encrypted USB drive 64GB',
-    description: 'AES-256 hardware encryption with on-device keypad.',
-    priceMinor: 215000,
+    flightNo: 'SG118',
+    origin: 'HRG',
+    destination: 'CAI',
+    departsAt: inHours(3),
+    arrivesAt: inHours(4.25),
+    aircraft: 'Embraer E195',
+    fareMinor: 218000,
     currency: 'EGP' as const,
+    seatsAvailable: 63,
   },
   {
-    sku: 'SC-1004',
-    name: 'RFID-blocking card sleeve (5 pack)',
-    description: 'Blocks contactless reads of payment and ID cards.',
-    priceMinor: 12000,
+    flightNo: 'SG907',
+    origin: 'DXB',
+    destination: 'CAI',
+    departsAt: inHours(20),
+    arrivesAt: inHours(23.5),
+    aircraft: 'Airbus A321',
+    fareMinor: 688000,
     currency: 'EGP' as const,
+    seatsAvailable: 7,
+  },
+  {
+    flightNo: 'SG455',
+    origin: 'CAI',
+    destination: 'JED',
+    departsAt: inHours(30),
+    arrivesAt: inHours(32),
+    aircraft: 'Airbus A320',
+    fareMinor: 395000,
+    currency: 'EGP' as const,
+    seatsAvailable: 0,
   },
 ];
 
@@ -285,9 +377,11 @@ async function seed(): Promise<void> {
   if (users.size > 0) return;
 
   for (const [email, role] of [
-    ['customer@safecart.local', 'customer'],
-    ['support@safecart.local', 'support'],
-    ['admin@safecart.local', 'admin'],
+    ['passenger@skygate.local', 'passenger'],
+    ['checkin@skygate.local', 'checkin_agent'],
+    ['gate@skygate.local', 'gate_agent'],
+    ['security@skygate.local', 'security_officer'],
+    ['admin@skygate.local', 'admin'],
   ] as const) {
     const salt = randomToken(16);
     users.set(email, {
@@ -312,6 +406,12 @@ async function seed(): Promise<void> {
     ['encrypt', 'decrypt'],
   )) as CryptoKeyPair;
 
+  // The boarding-pass signing key. Only the public half is ever served.
+  airlineKeyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ])) as CryptoKeyPair;
+
   csrfToken = randomToken(32);
   setCookie(CSRF_COOKIE, csrfToken);
 }
@@ -320,7 +420,34 @@ async function seed(): Promise<void> {
 /* Router                                                              */
 /* ------------------------------------------------------------------ */
 
-async function route(path: string, method: string, headers: Headers, bodyText: string): Promise<Response> {
+/** Matches `/bookings/:pnr/checkin` style paths without pulling in a router. */
+function match(path: string, template: string): string | null {
+  const pathParts = path.split('/');
+  const templateParts = template.split('/');
+  if (pathParts.length !== templateParts.length) return null;
+
+  let param: string | null = null;
+  for (let i = 0; i < templateParts.length; i++) {
+    if (templateParts[i] === ':pnr') {
+      param = decodeURIComponent(pathParts[i]);
+      // The parameter is validated here rather than at the point of use: a
+      // lookup key that reached a store un-checked is how path traversal and
+      // injection bugs start, even when the store is a Map.
+      if (!/^[A-Z0-9]{6}$/.test(param)) return null;
+    } else if (templateParts[i] !== pathParts[i]) {
+      return null;
+    }
+  }
+  return param;
+}
+
+async function route(
+  path: string,
+  search: string,
+  method: string,
+  headers: Headers,
+  bodyText: string,
+): Promise<Response> {
   await seed();
   const body = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
 
@@ -334,8 +461,23 @@ async function route(path: string, method: string, headers: Headers, bodyText: s
 
   /* --- public endpoints ------------------------------------------- */
 
-  if (path === '/catalog' && method === 'GET') {
-    return json({ products: CATALOG });
+  if (path === '/flights' && method === 'GET') {
+    const params = new URLSearchParams(search);
+    const origin = params.get('origin');
+    const destination = params.get('destination');
+    const flights = FLIGHTS.filter(
+      (f) => (!origin || f.origin === origin) && (!destination || f.destination === destination),
+    );
+    return json({ flights });
+  }
+
+  if (path === '/airline/signing-key' && method === 'GET') {
+    const spki = await crypto.subtle.exportKey('spki', airlineKeyPair!.publicKey);
+    return json({
+      keyId: AIRLINE_KEY_ID,
+      spki: toBase64(spki),
+      expiresAt: isoAt(Date.now() + 90 * 86400_000),
+    });
   }
 
   if (path === '/auth/register' && method === 'POST') {
@@ -347,7 +489,11 @@ async function route(path: string, method: string, headers: Headers, bodyText: s
         email,
         salt,
         passwordHash: await pbkdf2(String(body.password ?? ''), salt),
-        role: 'customer',
+        // Self-registration only ever produces a passenger. A staff role is
+        // assigned out of band — an endpoint that could mint a gate agent from
+        // an anonymous request is the whole privilege-escalation story in one
+        // line.
+        role: 'passenger',
         publicKeyJwk: (body.publicKeyJwk as JsonWebKey) ?? null,
         totpSecret: DEMO_TOTP_SECRET,
       });
@@ -397,7 +543,7 @@ async function route(path: string, method: string, headers: Headers, bodyText: s
   }
 
   if (path === '/auth/refresh' && method === 'POST') {
-    const cookie = /sc_refresh=([^;]+)/.exec(document.cookie);
+    const cookie = /sg_refresh=([^;]+)/.exec(document.cookie);
     const token = cookie ? decodeURIComponent(cookie[1]) : '';
     const entry = refreshTokens.get(token);
     if (!entry) return json({ error: 'invalid_refresh' }, 401);
@@ -450,57 +596,172 @@ async function route(path: string, method: string, headers: Headers, bodyText: s
   if (path === '/payments/gateway-key' && method === 'GET') {
     const spki = await crypto.subtle.exportKey('spki', gatewayKeyPair!.publicKey);
     return json({
-      keyId: 'gw-2026-01',
+      keyId: GATEWAY_KEY_ID,
       spki: toBase64(spki),
-      expiresAt: new Date(Date.now() + 30 * 86400_000).toISOString(),
+      expiresAt: isoAt(Date.now() + 30 * 86400_000),
     });
   }
 
-  if (path === '/orders' && method === 'POST') {
+  /* --- bookings ---------------------------------------------------- */
+
+  if (path === '/bookings' && method === 'POST') {
+    const denied = denyUnless(user, 'booking:create', 'booking:create');
+    if (denied) return denied;
+
     const payload = body as unknown as DualSignedPayment;
 
     if (!user.publicKeyJwk) {
       return json({ error: 'no_registered_key' }, 409);
     }
-    const verified = await verifyAsMerchant(payload, await importPublicJwk(user.publicKeyJwk));
+    const verified = await verifyAsAirline(payload, await importPublicJwk(user.publicKeyJwk));
     if (!verified) {
-      record(user.email, 'order:create', 'denied', 'dual signature did not verify');
+      record(user.email, 'booking:create', 'denied', 'dual signature did not verify');
       return json({ error: 'signature_mismatch' }, 400);
     }
 
-    // Merchant side: decrypt nothing. Only the gateway opens PI, and it checks
-    // that the OI digest sealed inside matches the one the merchant published.
+    const legs = payload.orderInfo?.itinerary ?? [];
+    const leg = legs[0];
+    if (!leg) return json({ error: 'empty_itinerary' }, 400);
+
+    // The authoritative total is recomputed from the published fares, never
+    // taken from the client. A tampered total is refused rather than charged.
+    const known = FLIGHTS.filter((f) => legs.some((l) => l.flightNo === f.flightNo));
+    if (known.length !== legs.length) {
+      record(user.email, 'booking:create', 'denied', 'itinerary contains an unknown flight');
+      return json({ error: 'unknown_flight' }, 400);
+    }
+    const expectedTotal =
+      known.reduce((sum, f) => sum + f.fareMinor, 0) * payload.orderInfo.passengers;
+    if (expectedTotal !== payload.orderInfo.totalMinor) {
+      record(user.email, 'booking:create', 'denied', 'client total did not match published fares');
+      return json({ error: 'total_mismatch' }, 400);
+    }
+
+    // Airline side: decrypt nothing. Only the gateway opens PI, and it checks
+    // that the OI digest sealed inside matches the one the airline published.
     const opened = await openAtGateway(payload);
     if (!opened) {
-      record(user.email, 'order:create', 'denied', 'gateway rejected payment envelope');
+      record(user.email, 'booking:create', 'denied', 'gateway rejected payment envelope');
       return json({ error: 'payment_declined' }, 400);
     }
 
-    const order: OrderRecord = {
-      orderId: randomToken(8),
+    const booking: BookingRecord = {
+      pnr: newPnr(),
       ownerId: user.userId,
-      status: 'authorised',
+      flightNo: leg.flightNo,
+      origin: leg.origin,
+      destination: leg.destination,
+      departsAt: leg.departsAt,
+      passengerName: payload.orderInfo.passengerName,
+      status: 'confirmed',
       totalMinor: payload.orderInfo.totalMinor,
       currency: payload.orderInfo.currency,
-      placedAt: new Date().toISOString(),
+      bookedAt: isoAt(Date.now()),
       cardLast4: opened.last4,
     };
-    orders.unshift(order);
-    record(user.email, 'order:create', 'allowed', `order ${order.orderId} authorised`);
-    return json(order);
+    bookings.unshift(booking);
+    record(user.email, 'booking:create', 'allowed', `booking ${booking.pnr} confirmed`);
+    return json(booking);
   }
 
-  if (path === '/orders' && method === 'GET') {
-    const visible =
-      user.role === 'customer' ? orders.filter((o) => o.ownerId === user.userId) : orders;
-    return json({ orders: visible });
+  if (path === '/bookings' && method === 'GET') {
+    const visible = bookings.filter((b) => canOpenBooking(user.role, user.userId, b.ownerId));
+    return json({ bookings: visible });
+  }
+
+  const checkInPnr = match(path, '/bookings/:pnr/checkin');
+  if (checkInPnr && method === 'POST') {
+    const booking = bookings.find((b) => b.pnr === checkInPnr);
+    if (!booking) return json({ error: 'not_found' }, 404);
+
+    if (!canCheckIn(user.role, user.userId, booking.ownerId)) {
+      record(user.email, 'checkin', 'denied', `not permitted to check in ${checkInPnr}`);
+      return json({ error: 'forbidden' }, 403);
+    }
+    if (booking.status !== 'confirmed') {
+      return json({ error: 'wrong_status' }, 409);
+    }
+
+    const passportNumber = String(body.passportNumber ?? '');
+    if (!/^[A-Z0-9]{6,9}$/.test(passportNumber)) {
+      record(user.email, 'checkin', 'denied', `malformed travel document for ${checkInPnr}`);
+      return json({ error: 'invalid_passport' }, 400);
+    }
+
+    checkInSequence += 1;
+    booking.status = 'checked_in';
+    booking.seat = assignSeat(checkInSequence);
+    // Only the tail of the document number is retained against the booking.
+    booking.passportLast3 = passportNumber.slice(-3);
+
+    const unsigned: UnsignedBoardingPass = {
+      pnr: booking.pnr,
+      flightNo: booking.flightNo,
+      passengerName: booking.passengerName,
+      origin: booking.origin,
+      destination: booking.destination,
+      seat: booking.seat,
+      gate: gateFor(booking.flightNo),
+      boardingTime: isoAt(Date.parse(booking.departsAt) - 40 * 60_000),
+      sequence: checkInSequence,
+      issuedAt: isoAt(Date.now()),
+      keyId: AIRLINE_KEY_ID,
+    };
+    const pass = {
+      ...unsigned,
+      signature: await signMessage(airlineKeyPair!.privateKey, boardingPassPayload(unsigned)),
+    };
+    boardingPasses.set(booking.pnr, pass);
+
+    record(user.email, 'checkin', 'allowed', `${booking.pnr} checked in, seat ${booking.seat}`);
+    return json(pass);
+  }
+
+  const passPnr = match(path, '/bookings/:pnr/boarding-pass');
+  if (passPnr && method === 'GET') {
+    const booking = bookings.find((b) => b.pnr === passPnr);
+    if (!booking) return json({ error: 'not_found' }, 404);
+    if (!canOpenBooking(user.role, user.userId, booking.ownerId)) {
+      record(user.email, 'boarding-pass', 'denied', `not permitted to read ${passPnr}`);
+      return json({ error: 'forbidden' }, 403);
+    }
+    const pass = boardingPasses.get(passPnr);
+    if (!pass) return json({ error: 'not_checked_in' }, 404);
+    return json(pass);
+  }
+
+  const boardPnr = match(path, '/bookings/:pnr/board');
+  if (boardPnr && method === 'POST') {
+    const denied = denyUnless(user, 'boarding:board', 'boarding:board');
+    if (denied) return denied;
+
+    const booking = bookings.find((b) => b.pnr === boardPnr);
+    if (!booking) return json({ error: 'not_found' }, 404);
+    if (booking.status !== 'checked_in') {
+      record(user.email, 'boarding:board', 'denied', `${boardPnr} is ${booking.status}`);
+      return json({ error: 'wrong_status' }, 409);
+    }
+    booking.status = 'boarded';
+    record(user.email, 'boarding:board', 'allowed', `${boardPnr} boarded`);
+    return json(booking);
+  }
+
+  const cancelPnr = match(path, '/bookings/:pnr/cancel');
+  if (cancelPnr && method === 'POST') {
+    const denied = denyUnless(user, 'booking:cancel', 'booking:cancel');
+    if (denied) return denied;
+
+    const booking = bookings.find((b) => b.pnr === cancelPnr);
+    if (!booking) return json({ error: 'not_found' }, 404);
+    booking.status = 'cancelled';
+    boardingPasses.delete(cancelPnr);
+    record(user.email, 'booking:cancel', 'allowed', `${cancelPnr} cancelled`);
+    return json(booking);
   }
 
   if (path === '/admin/audit' && method === 'GET') {
-    if (user.role !== 'admin') {
-      record(user.email, 'audit:view', 'denied', 'role does not carry audit:view');
-      return json({ error: 'forbidden' }, 403);
-    }
+    const denied = denyUnless(user, 'audit:view', 'audit:view');
+    if (denied) return denied;
     return json({ events: auditLog });
   }
 
@@ -528,8 +789,8 @@ async function openAtGateway(payload: DualSignedPayment): Promise<{ last4: strin
       amountMinor: number;
     };
 
-    // The gateway's half of the dual signature check: the basket the merchant
-    // is claiming must be the one the customer signed against this card.
+    // The gateway's half of the dual signature check: the itinerary the airline
+    // is claiming must be the one the passenger signed against this card.
     if (pi.oiDigest !== payload.oiDigest) return null;
     if (pi.amountMinor !== payload.orderInfo.totalMinor) return null;
 
@@ -557,13 +818,13 @@ export function installMockBackend(apiBase: string): void {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (!url.startsWith(apiBase)) return realFetch(input as RequestInfo, init);
 
-    const path = url.slice(apiBase.length).split('?')[0];
+    const [path, search = ''] = url.slice(apiBase.length).split('?');
     const method = (init?.method ?? 'GET').toUpperCase();
     const headers = new Headers(init?.headers as HeadersInit);
     const bodyText = typeof init?.body === 'string' ? init.body : '';
 
     try {
-      return await route(path, method, headers, bodyText);
+      return await route(path, search, method, headers, bodyText);
     } catch (error) {
       // A crash in the mock should look like a 500, not like a network error,
       // so the client's error handling is exercised the same way.

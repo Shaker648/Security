@@ -137,6 +137,21 @@ export async function importPublicJwk(jwk: JsonWebKey): Promise<CryptoKey> {
   return subtle().importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
 }
 
+/**
+ * Imports a base64 SPKI ECDSA public key published by the airline, used to
+ * verify boarding passes. Import is restricted to ['verify'] so a key fetched
+ * for checking a signature can never be used to make one.
+ */
+export async function importEcdsaPublicKey(spkiBase64: string): Promise<CryptoKey> {
+  return subtle().importKey(
+    'spki',
+    fromBase64(spkiBase64) as BufferSource,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['verify'],
+  );
+}
+
 export async function signMessage(privateKey: CryptoKey, message: string): Promise<string> {
   const sig = await subtle().sign(
     { name: 'ECDSA', hash: 'SHA-256' },

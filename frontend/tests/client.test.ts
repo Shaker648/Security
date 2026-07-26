@@ -31,8 +31,8 @@ function signIn(): void {
   const now = Date.now();
   setSession(TOKEN, SIGNING_SECRET, {
     userId: 'usr-1',
-    email: 'customer@safecart.local',
-    role: 'customer',
+    email: 'passenger@skygate.local',
+    role: 'passenger',
     expiresAt: now + 600_000,
     hardExpiresAt: now + 3_600_000,
     mfaVerified: true,
@@ -52,18 +52,18 @@ afterEach(() => {
 
 describe('transport enforcement', () => {
   it('accepts https', () => {
-    expect(() => assertSecureTransport('https://api.safecart.local/orders')).not.toThrow();
+    expect(() => assertSecureTransport('https://api.skygate.local/bookings')).not.toThrow();
   });
 
   it('accepts plain http on loopback so the stack runs locally', () => {
-    expect(() => assertSecureTransport('http://localhost:8080/orders')).not.toThrow();
-    expect(() => assertSecureTransport('http://127.0.0.1:8080/orders')).not.toThrow();
+    expect(() => assertSecureTransport('http://localhost:8080/bookings')).not.toThrow();
+    expect(() => assertSecureTransport('http://127.0.0.1:8080/bookings')).not.toThrow();
   });
 
   it('refuses plain http to any other host', () => {
-    expect(() => assertSecureTransport('http://api.safecart.local/orders')).toThrow(ApiError);
+    expect(() => assertSecureTransport('http://api.skygate.local/bookings')).toThrow(ApiError);
     try {
-      assertSecureTransport('http://example.org/orders');
+      assertSecureTransport('http://example.org/bookings');
     } catch (error) {
       expect((error as ApiError).kind).toBe('insecure-transport');
     }
@@ -79,16 +79,16 @@ describe('outgoing request shape', () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await request('/orders', { method: 'POST', body: { sku: 'SC-1' } });
+    await request('/bookings', { method: 'POST', body: { sku: 'SC-1' } });
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const headers = init.headers as Record<string, string>;
 
     expect(headers.Authorization).toBe(`Bearer ${TOKEN}`);
     expect(headers[CSRF_HEADER]).toBe(readCsrfCookie());
-    expect(headers['X-SC-Nonce']).toMatch(/^[0-9a-f]{32}$/);
-    expect(Number(headers['X-SC-Timestamp'])).toBeGreaterThan(0);
-    expect(headers['X-SC-Signature']).toMatch(/^[0-9a-f]{64}$/);
+    expect(headers['X-SG-Nonce']).toMatch(/^[0-9a-f]{32}$/);
+    expect(Number(headers['X-SG-Timestamp'])).toBeGreaterThan(0);
+    expect(headers['X-SG-Signature']).toMatch(/^[0-9a-f]{64}$/);
     expect(init.credentials).toBe('include');
     expect(init.redirect).toBe('error');
     expect(init.cache).toBe('no-store');
@@ -99,7 +99,7 @@ describe('outgoing request shape', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const body = { sku: 'SC-1' };
-    await request('/orders', { method: 'POST', body });
+    await request('/bookings', { method: 'POST', body });
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     const headers = init.headers as Record<string, string>;
@@ -108,30 +108,30 @@ describe('outgoing request shape', () => {
       SIGNING_SECRET,
       canonicalRequest(
         'POST',
-        '/orders',
-        Number(headers['X-SC-Timestamp']),
-        headers['X-SC-Nonce'],
+        '/bookings',
+        Number(headers['X-SG-Timestamp']),
+        headers['X-SG-Nonce'],
         await sha256Hex(JSON.stringify(body)),
       ),
     );
-    expect(headers['X-SC-Signature']).toBe(expected);
+    expect(headers['X-SG-Signature']).toBe(expected);
   });
 
   it('uses a fresh nonce on every request', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await request('/orders', { method: 'POST', body: {} });
-    await request('/orders', { method: 'POST', body: {} });
+    await request('/bookings', { method: 'POST', body: {} });
+    await request('/bookings', { method: 'POST', body: {} });
 
     const first = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
     const second = (fetchMock.mock.calls[1][1] as RequestInit).headers as Record<string, string>;
-    expect(first['X-SC-Nonce']).not.toBe(second['X-SC-Nonce']);
+    expect(first['X-SG-Nonce']).not.toBe(second['X-SG-Nonce']);
   });
 
   it('binds the signature to the method and path', async () => {
-    const canonicalA = canonicalRequest('POST', '/orders', 1, 'n', 'h');
-    const canonicalB = canonicalRequest('GET', '/orders', 1, 'n', 'h');
+    const canonicalA = canonicalRequest('POST', '/bookings', 1, 'n', 'h');
+    const canonicalB = canonicalRequest('GET', '/bookings', 1, 'n', 'h');
     const canonicalC = canonicalRequest('POST', '/admin/audit', 1, 'n', 'h');
 
     expect(await hmacSha256Hex('k', canonicalA)).not.toBe(await hmacSha256Hex('k', canonicalB));
@@ -142,7 +142,7 @@ describe('outgoing request shape', () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await request('/orders');
+    await request('/bookings');
     const headers = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
     expect(headers[CSRF_HEADER]).toBeUndefined();
   });
@@ -152,7 +152,7 @@ describe('outgoing request shape', () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(request('/orders', { method: 'POST', body: {} })).rejects.toMatchObject({
+    await expect(request('/bookings', { method: 'POST', body: {} })).rejects.toMatchObject({
       kind: 'forbidden',
     });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -163,7 +163,7 @@ describe('outgoing request shape', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(request('/orders')).rejects.toMatchObject({ kind: 'unauthenticated' });
+    await expect(request('/bookings')).rejects.toMatchObject({ kind: 'unauthenticated' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -202,7 +202,7 @@ describe('response screening', () => {
         }),
       ),
     );
-    await expect(request('/orders', { schema })).rejects.toMatchObject({
+    await expect(request('/bookings', { schema })).rejects.toMatchObject({
       kind: 'malformed-response',
     });
   });
@@ -217,7 +217,7 @@ describe('response screening', () => {
         }),
       ),
     );
-    await expect(request('/orders', { schema })).rejects.toMatchObject({
+    await expect(request('/bookings', { schema })).rejects.toMatchObject({
       kind: 'malformed-response',
     });
   });
@@ -229,7 +229,7 @@ describe('response screening', () => {
         new Response('{not json', { status: 200, headers: { 'Content-Type': 'application/json' } }),
       ),
     );
-    await expect(request('/orders', { schema })).rejects.toMatchObject({
+    await expect(request('/bookings', { schema })).rejects.toMatchObject({
       kind: 'malformed-response',
     });
   });
@@ -251,7 +251,7 @@ describe('error handling', () => {
           jsonResponse({ error: 'duplicate key value violates constraint users_email_key' }, { status }),
         ),
       );
-      const error = await request('/orders').catch((e: unknown) => e);
+      const error = await request('/bookings').catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ApiError);
       expect((error as ApiError).kind).toBe(kind);
       expect((error as ApiError).message).not.toContain('users_email_key');
@@ -294,12 +294,12 @@ describe('error handling', () => {
       }),
     );
 
-    await expect(request('/orders', { timeoutMs: 20 })).rejects.toMatchObject({ kind: 'timeout' });
+    await expect(request('/bookings', { timeoutMs: 20 })).rejects.toMatchObject({ kind: 'timeout' });
   });
 
   it('reports a rejected fetch as a network error', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
-    await expect(request('/orders')).rejects.toMatchObject({ kind: 'network' });
+    await expect(request('/bookings')).rejects.toMatchObject({ kind: 'network' });
   });
 });
 
@@ -318,7 +318,7 @@ describe('recovery behaviour', () => {
       .mockResolvedValueOnce(jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await request('/orders', { schema: object({ ok: () => true }) });
+    await request('/bookings', { schema: object({ ok: () => true }) });
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[1][0]).toBe(`${API_BASE}/auth/refresh`);
@@ -334,7 +334,7 @@ describe('recovery behaviour', () => {
       .mockResolvedValueOnce(jsonResponse({ error: 'no' }, { status: 401 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(request('/orders')).rejects.toMatchObject({ kind: 'unauthenticated' });
+    await expect(request('/bookings')).rejects.toMatchObject({ kind: 'unauthenticated' });
     expect(getSession()).toBeNull();
   });
 
@@ -348,7 +348,7 @@ describe('recovery behaviour', () => {
       .mockResolvedValueOnce(jsonResponse({ error: 'still expired' }, { status: 401 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(request('/orders')).rejects.toMatchObject({ kind: 'unauthenticated' });
+    await expect(request('/bookings')).rejects.toMatchObject({ kind: 'unauthenticated' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
@@ -371,7 +371,7 @@ describe('recovery behaviour', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    await Promise.all([request('/orders'), request('/catalog'), request('/payments/gateway-key')]);
+    await Promise.all([request('/bookings'), request('/flights'), request('/payments/gateway-key')]);
 
     // Rotating refresh tokens means a second concurrent refresh would present
     // an already-spent token and kill the session.
@@ -387,7 +387,7 @@ describe('recovery behaviour', () => {
       .mockResolvedValueOnce(jsonResponse({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await request('/orders');
+    await request('/bookings');
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -399,7 +399,7 @@ describe('recovery behaviour', () => {
       );
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(request('/orders')).rejects.toMatchObject({ kind: 'rate-limited' });
+    await expect(request('/bookings')).rejects.toMatchObject({ kind: 'rate-limited' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

@@ -182,6 +182,21 @@ export function luhnValid(pan: string): boolean {
   return sum % 10 === 0;
 }
 
+/**
+ * Passport number rule.
+ *
+ * ICAO 9303 allows 1–9 alphanumeric characters and no more, which is looser
+ * than most people expect — there is no checksum to lean on and no national
+ * format we could rely on. This catches an obvious typo and bounds the field;
+ * it is emphatically not a validity check on the document, which only the
+ * border system can make.
+ */
+export const PASSPORT_PATTERN = /^[A-Z0-9]{6,9}$/;
+
+export function passportValid(value: string): boolean {
+  return PASSPORT_PATTERN.test(value.replace(/\s/g, '').toUpperCase());
+}
+
 /** Accepts MM/YY or MM/YYYY and rejects anything already expired. */
 export function expiryValid(value: string, now = new Date()): boolean {
   const m = /^(0[1-9]|1[0-2])\s*\/\s*(\d{2}|\d{4})$/.exec(value.trim());

@@ -7,7 +7,7 @@
  * our own UI.
  *
  * The backend therefore issues a second, deliberately *readable* cookie
- * (`sc_csrf`). Our client reads it and echoes it in the `X-CSRF-Token` header
+ * (`sg_csrf`). Our client reads it and echoes it in the `X-CSRF-Token` header
  * on every state-changing request. An attacker's page can cause the cookie to
  * be sent, but the same-origin policy stops it reading the value, so it cannot
  * produce the matching header. The server rejects any mismatch.
@@ -19,7 +19,7 @@
 
 import { randomToken } from './crypto';
 
-export const CSRF_COOKIE = 'sc_csrf';
+export const CSRF_COOKIE = 'sg_csrf';
 export const CSRF_HEADER = 'X-CSRF-Token';
 
 /** Methods that change state and therefore need the token. */

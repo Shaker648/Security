@@ -20,8 +20,8 @@ function makeSession(overrides: Partial<Session> = {}): Session {
   const now = Date.now();
   return {
     userId: 'usr-1',
-    email: 'customer@safecart.local',
-    role: 'customer',
+    email: 'passenger@skygate.local',
+    role: 'passenger',
     expiresAt: now + 600_000,
     hardExpiresAt: now + 3_600_000,
     mfaVerified: true,
@@ -75,7 +75,7 @@ describe('token storage', () => {
     updateSession({ mfaVerified: false });
 
     expect(getSession()?.mfaVerified).toBe(false);
-    expect(getSession()?.email).toBe('customer@safecart.local');
+    expect(getSession()?.email).toBe('passenger@skygate.local');
   });
 });
 

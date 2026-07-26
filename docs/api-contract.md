@@ -4,7 +4,7 @@ The interface between the three roles. Everything in this document is a shared
 commitment: the frontend implements the client half, the backend implements the
 server half, and DevOps enforces sections 7 and 8 at the edge.
 
-Base URL: `https://api.safecart.local`. All paths below are relative to it.
+Base URL: `https://api.skygate.local`. All paths below are relative to it.
 
 ---
 
@@ -38,7 +38,7 @@ client shows the same "check your inbox" screen either way.
 
 `publicKeyJwk` is the public half of the key pair the browser generates at
 sign-up. The backend stores it against the account and uses it to verify the
-checkout dual signature (section 5).
+booking dual signature (section 5).
 
 ### `POST /auth/login`
 
@@ -70,7 +70,7 @@ The challenge id is single-use. `session` is:
 
 ```jsonc
 {
-  "userId": "…", "email": "…", "role": "customer|support|admin",
+  "userId": "…", "email": "…", "role": "passenger|checkin_agent|gate_agent|security_officer|admin",
   "expiresAt": 1772000000000,      // ms epoch, access token expiry
   "hardExpiresAt": 1772028800000,  // ms epoch, absolute session end
   "mfaVerified": true
@@ -92,7 +92,7 @@ Responds `204`. Authenticated and signed like any other endpoint, so enrolment
 is only possible after a completed second-factor login — that is exactly what
 the key ends up attesting to.
 
-The key pair is created at registration, but a user signing in from a second
+The key pair is created at registration, but a passenger signing in from a second
 browser has no key there: the private half is generated non-extractable and
 never leaves the machine that made it. The client therefore generates a fresh
 pair after MFA succeeds and enrols the public half here.
@@ -100,11 +100,11 @@ pair after MFA succeeds and enrols the public half here.
 The backend must reject anything that is not an EC P-256 **public** key — in
 particular a JWK carrying a `d` parameter, which would mean a private key was
 sent. Storing multiple keys per account (one per browser) is the intended
-model; the checkout signature is verified against any enrolled key.
+model; the booking signature is verified against any enrolled key.
 
 ### `POST /auth/refresh`
 
-Takes the `sc_refresh` cookie and returns the same body as `/auth/mfa/verify`.
+Takes the `sg_refresh` cookie and returns the same body as `/auth/mfa/verify`.
 
 **Refresh tokens rotate on every use.** If a spent token is presented again, the
 backend revokes every session for that user rather than just refusing — reuse
@@ -123,9 +123,9 @@ Every authenticated request carries three extra headers:
 
 | Header | Value |
 | --- | --- |
-| `X-SC-Timestamp` | client clock, ms epoch |
-| `X-SC-Nonce` | 16 random bytes, hex |
-| `X-SC-Signature` | `HMAC-SHA256(signingSecret, canonical)`, hex |
+| `X-SG-Timestamp` | client clock, ms epoch |
+| `X-SG-Nonce` | 16 random bytes, hex |
+| `X-SG-Signature` | `HMAC-SHA256(signingSecret, canonical)`, hex |
 
 where `canonical` is these five lines joined with `\n`:
 
@@ -183,7 +183,17 @@ Responses are also schema-validated on arrival (`frontend/src/api/schemas.ts`).
 A 200 whose body is the wrong shape is discarded as `malformed-response` rather
 than handed to a component.
 
-## 5. Payments
+## 5. Booking and payment
+
+### `GET /flights`
+
+Public. Optional `origin` and `destination` query parameters, each a three-letter
+IATA code. Returns `{ "flights": [...] }`; see `flightSchema` in
+`frontend/src/api/schemas.ts` for the field list.
+
+`operatorNote` is airline-editable free text and is the system's most likely
+stored-XSS vector. The backend must bound and strip it on write as well; the
+client sanitises on render, but a control the client alone enforces is not one.
 
 ### `GET /payments/gateway-key`
 
@@ -191,15 +201,18 @@ than handed to a component.
 { "keyId": "gw-2026-01", "spki": "<base64 SPKI RSA-2048>", "expiresAt": "2026-04-01T00:00:00.000Z" }
 ```
 
-### `POST /orders`
+### `POST /bookings`
 
 Body is the dual-signed structure built by
 `frontend/src/security/payment.ts`:
 
 ```jsonc
 {
-  "orderInfo": { "basket": [...], "totalMinor": 129000, "currency": "EGP",
-                 "deliveryAddress": "…", "placedAt": "…" },
+  "orderInfo": { "itinerary": [ { "flightNo": "SG204", "origin": "CAI",
+                                  "destination": "DXB", "departsAt": "…",
+                                  "fareMinor": 742000 } ],
+                 "passengers": 1, "totalMinor": 742000, "currency": "EGP",
+                 "passengerName": "…", "contactEmail": "…", "placedAt": "…" },
   "oiDigest": "<sha256 of canonical orderInfo>",
   "piDigest": "<sha256 of canonical paymentInfo>",
   "dualDigest": "<sha256(piDigest + oiDigest)>",
@@ -211,41 +224,131 @@ Body is the dual-signed structure built by
 }
 ```
 
-Merchant (backend) steps:
+Note what `orderInfo` does **not** contain: passport number or nationality.
+Travel-document data is captured at check-in and never enters the payment flow,
+so it is not present in anything the gateway receives.
+
+Airline (backend) steps:
 
 1. Recompute `SHA-256(canonical(orderInfo))` and compare to `oiDigest`.
 2. Recompute `SHA-256(piDigest + oiDigest)` and compare to `dualDigest`.
 3. Verify `dualSignature` against the account's registered public key.
-4. **Recalculate the total from the SKUs.** Never trust `totalMinor` from the
-   client — that is how an item gets bought for one pound.
+4. **Recalculate the total from the published fares.** Never trust `totalMinor`
+   from the client — that is how a seat gets bought for one pound.
 5. Forward `sealedPaymentInfo` to the gateway. Do not attempt to open it; the
-   merchant has no key for it and should not have one.
+   airline has no key for it and should not have one.
 
 Gateway steps:
 
 1. Unwrap the AES key with its RSA private key, decrypt with AES-GCM. The GCM
    tag failing is a hard reject.
-2. Check the `oiDigest` sealed inside matches the one the merchant forwarded,
-   and that the amount matches. This is the other half of the dual signature:
-   it stops a dishonest merchant pairing a customer's card authorisation with a
-   different basket.
+2. Check the `oiDigest` sealed inside matches the one the airline forwarded, and
+   that the amount matches. This is the other half of the dual signature: it
+   stops a dishonest airline pairing a passenger's card authorisation with a
+   different itinerary.
 
 Both sides must hash the **canonical** serialisation — keys sorted, no
-insignificant whitespace (`canonicalise` in `frontend/src/security/payment.ts`).
+insignificant whitespace (`canonicalise` in `frontend/src/security/canonical.ts`).
 JSON key order is not guaranteed across engines and a digest over a differently
 ordered serialisation will not match.
 
-The response is the order record, whose `cardLast4` is four digits. The full PAN
-is never returned to any client.
+The response is the booking record, whose `cardLast4` is four digits. The full
+PAN is never returned to any client.
+
+## 5a. Check-in and boarding passes
+
+### `GET /airline/signing-key`
+
+Public, and deliberately so — it is a verification key.
+
+```jsonc
+{ "keyId": "sg-bp-2026-01", "spki": "<base64 SPKI ECDSA P-256>", "expiresAt": "…" }
+```
+
+### `POST /bookings/:pnr/checkin`
+
+```jsonc
+// request
+{ "passportNumber": "A12345678", "nationality": "EGY" }
+```
+
+Returns the issued boarding pass (below). Backend rules:
+
+- `:pnr` must match `^[A-Z0-9]{6}$` before it is used as a lookup key.
+- The caller must hold `checkin:any`, or hold `checkin:self` **and** own the
+  booking. Ownership is re-checked server-side; the client's own check is only
+  there to decide whether to draw the button.
+- Only the last three characters of `passportNumber` are persisted against the
+  booking. The full number is used for the border check and is not retained.
+- The booking must be `confirmed`; anything else is `409`.
+
+### The boarding pass
+
+```jsonc
+{
+  "pnr": "K7M2QX", "flightNo": "SG204", "passengerName": "…",
+  "origin": "CAI", "destination": "DXB", "seat": "12C", "gate": "B7",
+  "boardingTime": "…", "sequence": 42, "issuedAt": "…",
+  "keyId": "sg-bp-2026-01",
+  "signature": "<base64 ECDSA P-256 over the canonical form of every field above>"
+}
+```
+
+The signature covers every field except itself, in canonical form. **Any field
+added to this structure later must be added to the signed payload at the same
+time** — an unsigned field on a signed object is a field an attacker can edit
+freely. The field list is written out explicitly in `boardingPassPayload`
+(`frontend/src/security/boardingPass.ts`) rather than derived by deleting
+`signature`, so that a reviewer can diff the two lists.
+
+The private half of the signing key stays in the airline's signing service. Any
+gate, scanner, or client can verify with the public half alone, offline.
+
+### `GET /bookings/:pnr/boarding-pass`
+
+Returns the issued pass. `404` if the booking exists but has not been checked in.
+
+### `POST /bookings/:pnr/board`
+
+Requires `boarding:board`. Moves a `checked_in` booking to `boarded`; any other
+status is `409`. A gate agent holds this permission and a security officer does
+not — see section 6.
+
+### `POST /bookings/:pnr/cancel`
+
+Requires `booking:cancel`. Deletes any issued boarding pass alongside the status
+change, so a cancelled booking cannot be boarded on a previously issued pass.
 
 ## 6. Resources and authorisation
 
+Roles: `passenger`, `checkin_agent`, `gate_agent`, `security_officer`, `admin`.
+Self-registration must only ever produce a `passenger`; staff roles are assigned
+out of band. An endpoint that can mint a gate agent from an anonymous request is
+the whole privilege-escalation story in one line.
+
 | Endpoint | Permission | Notes |
 | --- | --- | --- |
-| `GET /catalog` | none | public |
-| `POST /orders` | `order:create` | customer only |
-| `GET /orders` | `order:view-own` / `order:view-any` | customer sees only their own; support and admin see all |
-| `GET /admin/audit` | `audit:view` | admin only |
+| `GET /flights` | none | public |
+| `GET /airline/signing-key` | none | public verification key |
+| `POST /bookings` | `booking:create` | passenger only |
+| `GET /bookings` | `booking:view-own` / `booking:view-any` | passenger sees only their own; all staff roles see all |
+| `POST /bookings/:pnr/checkin` | `checkin:self` + ownership, or `checkin:any` | |
+| `GET /bookings/:pnr/boarding-pass` | `booking:view-own` + ownership, or `booking:view-any` | |
+| `POST /bookings/:pnr/board` | `boarding:board` | gate agent only |
+| `POST /bookings/:pnr/cancel` | `booking:cancel` | check-in agent and admin |
+| `GET /admin/audit` | `audit:view` | security officer and admin |
+
+Three separations in that table are deliberate and must survive any later change
+to the grant list:
+
+- **Boarding and cancelling are held by different roles.** A gate agent boards
+  but cannot cancel; a check-in agent cancels but cannot board.
+- **A security officer reads everything and writes nothing.** They hold
+  `booking:view-any`, `boardingpass:verify`, `watchlist:view` and `audit:view`,
+  and none of `booking:cancel`, `boarding:board`, `checkin:any` or `user:manage`.
+  An officer who abuses their access leaves a trail they cannot edit.
+- **`booking:view-any` is not a write permission.** Holding it lets a gate agent
+  see a booking; it does not let them check anyone in.
 
 The client mirrors this table in `frontend/src/security/rbac.ts` to decide what
 to draw. That is a usability control, not a boundary — the client can be edited
@@ -256,10 +359,10 @@ in devtools. **Every endpoint must enforce the permission itself**, and return
 
 | Cookie | Flags |
 | --- | --- |
-| `sc_refresh` | `HttpOnly; Secure; SameSite=Strict; Path=/auth` |
-| `sc_csrf` | `Secure; SameSite=Strict; Path=/` — deliberately readable |
+| `sg_refresh` | `HttpOnly; Secure; SameSite=Strict; Path=/auth` |
+| `sg_csrf` | `Secure; SameSite=Strict; Path=/` — deliberately readable |
 
-`sc_csrf` must be readable by JavaScript: the client echoes it in the
+`sg_csrf` must be readable by JavaScript: the client echoes it in the
 `X-CSRF-Token` header on every state-changing request, and the server rejects a
 mismatch. An attacker's page can cause the cookie to be *sent* but cannot *read*
 it, so it cannot produce the header.
@@ -270,7 +373,7 @@ Response headers set at the proxy, mirrored on the dev server in
 ```
 Content-Security-Policy: default-src 'self'; script-src 'self';
   style-src 'self' 'unsafe-inline'; img-src 'self' data:;
-  connect-src 'self' https://api.safecart.local; frame-ancestors 'none';
+  connect-src 'self' https://api.skygate.local; frame-ancestors 'none';
   form-action 'self'; base-uri 'self'; object-src 'none'
 Strict-Transport-Security: max-age=31536000; includeSubDomains
 X-Content-Type-Options: nosniff
@@ -290,7 +393,8 @@ in the design document.
 | --- | --- |
 | `POST /auth/login` | 5 per account per minute, then `429` + `Retry-After` |
 | `POST /auth/mfa/verify` | 5 per challenge, then the challenge is destroyed |
-| `POST /orders` | 10 per session per minute |
+| `POST /bookings` | 10 per session per minute |
+| `POST /bookings/:pnr/checkin` | 10 per session per minute |
 | everything else | 120 per session per minute |
 
 Limits are keyed on the account rather than only the source IP, so an attacker

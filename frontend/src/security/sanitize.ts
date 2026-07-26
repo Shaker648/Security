@@ -46,7 +46,7 @@ export function safeUrl(raw: string | null | undefined): string {
   if (cleaned === '') return '#';
 
   try {
-    const base = typeof window === 'undefined' ? 'https://safecart.local/' : window.location.href;
+    const base = typeof window === 'undefined' ? 'https://skygate.local/' : window.location.href;
     const parsed = new URL(cleaned, base);
     return ALLOWED_SCHEMES.has(parsed.protocol) ? parsed.toString() : '#';
   } catch {
@@ -57,7 +57,7 @@ export function safeUrl(raw: string | null | undefined): string {
 /** True when a link points off-site and therefore needs rel="noopener". */
 export function isExternal(url: string): boolean {
   try {
-    const base = typeof window === 'undefined' ? 'https://safecart.local/' : window.location.href;
+    const base = typeof window === 'undefined' ? 'https://skygate.local/' : window.location.href;
     return new URL(url, base).origin !== new URL(base).origin;
   } catch {
     return false;
@@ -90,4 +90,20 @@ export function maskPan(pan: string): string {
   const digits = pan.replace(/\D/g, '');
   if (digits.length < 4) return '****';
   return `**** **** **** ${digits.slice(-4)}`;
+}
+
+/**
+ * Masks a passport number for display, on the same principle as maskPan: the
+ * check-in screen has to confirm to the passenger that the right document was
+ * entered, and showing the last three characters does that without putting the
+ * whole number on a screen in a public departures hall.
+ *
+ * The stored value follows the same rule — see `passportLast3` in
+ * api/schemas.ts. The full number is used for the border check and is not
+ * retained by us afterwards.
+ */
+export function maskPassport(passport: string): string {
+  const clean = passport.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (clean.length < 3) return '******';
+  return `${'*'.repeat(Math.max(3, clean.length - 3))}${clean.slice(-3)}`;
 }

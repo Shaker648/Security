@@ -6,6 +6,7 @@ import {
   expiryValid,
   literalUnion,
   luhnValid,
+  passportValid,
   number,
   object,
   optional,
@@ -13,7 +14,7 @@ import {
   totpField,
   ValidationError,
 } from '../src/security/validate';
-import { orderSchema, productSchema } from '../src/api/schemas';
+import { bookingSchema, flightSchema } from '../src/api/schemas';
 
 describe('primitive validators', () => {
   it('rejects a value of the wrong type with the field path in the message', () => {
@@ -33,7 +34,7 @@ describe('primitive validators', () => {
   });
 
   it('rejects a value outside a literal union', () => {
-    const role = literalUnion(['customer', 'admin'] as const);
+    const role = literalUnion(['passenger', 'admin'] as const);
     expect(role('admin')).toBe('admin');
     expect(() => role('superuser')).toThrow(ValidationError);
   });
@@ -65,41 +66,67 @@ describe('object validator drops unexpected keys', () => {
 });
 
 describe('response schemas', () => {
-  const validProduct = {
-    sku: 'SC-1001',
-    name: 'Security key',
-    description: 'A key',
-    priceMinor: 129000,
+  const validFlight = {
+    flightNo: 'SG204',
+    origin: 'CAI',
+    destination: 'DXB',
+    departsAt: '2026-03-08T04:30:00.000Z',
+    arrivesAt: '2026-03-08T08:00:00.000Z',
+    aircraft: 'Airbus A320neo',
+    fareMinor: 742000,
     currency: 'EGP',
+    seatsAvailable: 42,
   };
 
-  it('accepts a well-formed product', () => {
-    expect(productSchema(validProduct).sku).toBe('SC-1001');
+  const validBooking = {
+    pnr: 'K7M2QX',
+    ownerId: 'usr1',
+    flightNo: 'SG204',
+    origin: 'CAI',
+    destination: 'DXB',
+    departsAt: '2026-03-08T04:30:00.000Z',
+    passengerName: 'A Student',
+    status: 'confirmed',
+    totalMinor: 742000,
+    currency: 'EGP',
+    bookedAt: '2026-03-01T10:00:00.000Z',
+    cardLast4: '1111',
+  };
+
+  it('accepts a well-formed flight', () => {
+    expect(flightSchema(validFlight).flightNo).toBe('SG204');
   });
 
-  it('rejects a price sent as a string', () => {
-    expect(() => productSchema({ ...validProduct, priceMinor: '129000' })).toThrow(ValidationError);
+  it('rejects a fare sent as a string', () => {
+    expect(() => flightSchema({ ...validFlight, fareMinor: '742000' })).toThrow(ValidationError);
   });
 
   it('rejects an unexpected currency', () => {
-    expect(() => productSchema({ ...validProduct, currency: 'XYZ' })).toThrow(ValidationError);
+    expect(() => flightSchema({ ...validFlight, currency: 'XYZ' })).toThrow(ValidationError);
   });
 
-  it('rejects a sku containing path characters', () => {
-    expect(() => productSchema({ ...validProduct, sku: '../../admin' })).toThrow(ValidationError);
+  it('rejects an airport code that is not three letters', () => {
+    expect(() => flightSchema({ ...validFlight, origin: '../../admin' })).toThrow(ValidationError);
+    expect(() => flightSchema({ ...validFlight, destination: 'DXBX' })).toThrow(ValidationError);
   });
 
-  it('rejects an order carrying more than the last four card digits', () => {
-    const order = {
-      orderId: 'ord1',
-      ownerId: 'usr1',
-      status: 'authorised',
-      totalMinor: 1000,
-      currency: 'EGP',
-      placedAt: '2026-03-01T10:00:00.000Z',
-      cardLast4: '4111111111111111',
-    };
-    expect(() => orderSchema(order)).toThrow(ValidationError);
+  it('accepts a well-formed booking', () => {
+    expect(bookingSchema(validBooking).pnr).toBe('K7M2QX');
+  });
+
+  it('rejects a booking reference that is not a six-character record locator', () => {
+    expect(() => bookingSchema({ ...validBooking, pnr: 'k7m2qx' })).toThrow(ValidationError);
+    expect(() => bookingSchema({ ...validBooking, pnr: '../adm' })).toThrow(ValidationError);
+  });
+
+  it('rejects a booking carrying more than the last four card digits', () => {
+    expect(() => bookingSchema({ ...validBooking, cardLast4: '4111111111111111' })).toThrow(
+      ValidationError,
+    );
+  });
+
+  it('rejects a status outside the declared set', () => {
+    expect(() => bookingSchema({ ...validBooking, status: 'refunded' })).toThrow(ValidationError);
   });
 });
 
@@ -158,5 +185,28 @@ describe('expiryValid', () => {
   it('rejects a nonsense month or an implausible year', () => {
     expect(expiryValid('13/28', now)).toBe(false);
     expect(expiryValid('09/99', now)).toBe(false);
+  });
+});
+
+describe('passportValid', () => {
+  it('accepts document numbers in the ICAO range', () => {
+    for (const value of ['AB1234', 'A12345678', '123456789']) {
+      expect(passportValid(value)).toBe(true);
+    }
+  });
+
+  it('normalises case and spacing first', () => {
+    expect(passportValid('a1 2345 678')).toBe(true);
+  });
+
+  it('rejects values that are too short or too long', () => {
+    expect(passportValid('AB123')).toBe(false);
+    expect(passportValid('A123456789')).toBe(false);
+  });
+
+  it('rejects anything outside letters and digits', () => {
+    for (const value of ['AB-1234', "AB'1234", '<AB1234>', 'AB 12/34']) {
+      expect(passportValid(value)).toBe(false);
+    }
   });
 });

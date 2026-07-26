@@ -10,3 +10,6 @@ coverage/
 
 .DS_Store
 *.log
+
+# TypeScript incremental build artefact
+*.tsbuildinfo

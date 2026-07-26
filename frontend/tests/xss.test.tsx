@@ -2,50 +2,55 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
-import { CatalogPage } from '../src/pages/CatalogPage';
-import { BasketProvider } from '../src/app/BasketContext';
+import { FlightSearchPage } from '../src/pages/FlightSearchPage';
+import { ItineraryProvider } from '../src/app/ItineraryContext';
 import * as endpoints from '../src/api/endpoints';
 import { escapeHtml } from '../src/security/sanitize';
+import type { Flight } from '../src/api/schemas';
 
 /**
  * Stored-XSS behaviour, checked against a real render rather than a string
- * helper. The catalogue carries supplier-supplied text, which is the field an
- * attacker would target if they compromised a supplier account.
+ * helper. The departures board carries airline-supplied text, which is the
+ * field an attacker would target if they compromised an operator account or
+ * the schedule feed.
  */
 
-const HOSTILE = '<img src=x onerror="window.__pwned = true">Best seller';
+const HOSTILE = '<img src=x onerror="window.__pwned = true">Extra legroom';
+
+const BASE: Flight = {
+  flightNo: 'SG311',
+  origin: 'CAI',
+  destination: 'LHR',
+  departsAt: '2026-03-08T09:00:00.000Z',
+  arrivesAt: '2026-03-08T14:00:00.000Z',
+  aircraft: 'Boeing 787-9',
+  fareMinor: 1435000,
+  currency: 'EGP',
+  seatsAvailable: 18,
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
   delete (window as unknown as Record<string, unknown>).__pwned;
 });
 
-function renderCatalog() {
+function renderSearch() {
   return render(
     <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <BasketProvider>
-        <CatalogPage />
-      </BasketProvider>
+      <ItineraryProvider>
+        <FlightSearchPage />
+      </ItineraryProvider>
     </MemoryRouter>,
   );
 }
 
-describe('catalogue rendering of supplier-controlled text', () => {
-  it('renders a hostile supplier note as text and executes nothing', async () => {
-    vi.spyOn(endpoints, 'fetchCatalog').mockResolvedValue([
-      {
-        sku: 'SC-1002',
-        name: 'Privacy screen filter',
-        description: 'Reduces shoulder-surfing.',
-        priceMinor: 48500,
-        currency: 'EGP',
-        supplierNote: HOSTILE,
-      },
-    ]);
+describe('departures rendering of airline-controlled text', () => {
+  it('renders a hostile operator note as text and executes nothing', async () => {
+    vi.spyOn(endpoints, 'searchFlights').mockResolvedValue([{ ...BASE, operatorNote: HOSTILE }]);
 
-    const { container } = renderCatalog();
+    const { container } = renderSearch();
 
-    await waitFor(() => expect(screen.getByText(/Privacy screen filter/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/SG311/)).toBeInTheDocument());
 
     // The payload is visible as literal text...
     expect(container.textContent).toContain('<img src=x');
@@ -54,41 +59,25 @@ describe('catalogue rendering of supplier-controlled text', () => {
     expect((window as unknown as Record<string, unknown>).__pwned).toBeUndefined();
   });
 
-  it('does not let a hostile product name inject markup either', async () => {
-    vi.spyOn(endpoints, 'fetchCatalog').mockResolvedValue([
-      {
-        sku: 'SC-9',
-        name: '<script>window.__pwned = true</script>',
-        description: '<b>bold</b>',
-        priceMinor: 100,
-        currency: 'EGP',
-      },
+  it('does not let a hostile aircraft type inject markup either', async () => {
+    vi.spyOn(endpoints, 'searchFlights').mockResolvedValue([
+      { ...BASE, aircraft: '<script>window.__pwned = true</script>' },
     ]);
 
-    const { container } = renderCatalog();
+    const { container } = renderSearch();
 
     await waitFor(() => expect(screen.getByText(/script/)).toBeInTheDocument());
 
     expect(container.querySelector('script')).toBeNull();
-    expect(container.querySelector('b')).toBeNull();
     expect((window as unknown as Record<string, unknown>).__pwned).toBeUndefined();
   });
 
   it('strips control characters that hide a payload from a naive filter', async () => {
     const sneaky = 'safe' + String.fromCharCode(0) + 'note';
-    vi.spyOn(endpoints, 'fetchCatalog').mockResolvedValue([
-      {
-        sku: 'SC-8',
-        name: 'Item',
-        description: 'Desc',
-        priceMinor: 100,
-        currency: 'EGP',
-        supplierNote: sneaky,
-      },
-    ]);
+    vi.spyOn(endpoints, 'searchFlights').mockResolvedValue([{ ...BASE, operatorNote: sneaky }]);
 
-    const { container } = renderCatalog();
-    await waitFor(() => expect(screen.getByText('Item')).toBeInTheDocument());
+    const { container } = renderSearch();
+    await waitFor(() => expect(screen.getByText(/SG311/)).toBeInTheDocument());
 
     expect(container.textContent).toContain('safenote');
     expect(container.textContent).not.toContain(String.fromCharCode(0));

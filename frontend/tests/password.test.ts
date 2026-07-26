@@ -21,7 +21,7 @@ describe('assessPassword', () => {
   });
 
   it('rejects a password built from the e-mail local part', () => {
-    const verdict = assessPassword('mohamed-2026-safecart', 'mohamed@safecart.local');
+    const verdict = assessPassword('mohamed-2026-skygate', 'mohamed@skygate.local');
     expect(verdict.acceptable).toBe(false);
     expect(verdict.problems.join(' ')).toMatch(/e-mail/);
   });

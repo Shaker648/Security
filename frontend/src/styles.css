@@ -190,27 +190,75 @@ legend {
   color: var(--danger);
 }
 
-.products {
+.search {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  margin-bottom: 1.25rem;
+}
+
+.search label {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+  font-size: 0.85rem;
+  gap: 0.25rem;
+}
+
+.search input {
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+  width: 7rem;
+}
+
+.flights {
   list-style: none;
   padding: 0;
   display: grid;
-  gap: 1rem;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0.75rem;
 }
 
-.product {
+.flight {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 1rem;
+  display: grid;
+  grid-template-columns: 9rem 1fr auto;
+  gap: 1rem;
+  align-items: center;
 }
 
-.product h3 {
-  margin: 0 0 0.4rem;
+.flight-route {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.1rem;
+}
+
+.code {
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.flight-detail h3 {
+  margin: 0 0 0.25rem;
   font-size: 1rem;
 }
 
-.supplier-note {
+.flight-detail p {
+  margin: 0.15rem 0;
+  font-size: 0.9rem;
+}
+
+.flight-action {
+  text-align: right;
+}
+
+.operator-note {
   font-size: 0.85rem;
   color: var(--muted);
   font-style: italic;
@@ -218,6 +266,155 @@ legend {
 
 .price {
   font-weight: 700;
+}
+
+@media (max-width: 40rem) {
+  .flight {
+    grid-template-columns: 1fr;
+  }
+
+  .flight-action {
+    text-align: left;
+  }
+}
+
+.status {
+  font-size: 0.85rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.status-checked_in { border-color: var(--accent); color: var(--accent); }
+.status-boarded { border-color: var(--ok); color: var(--ok); }
+.status-cancelled { border-color: var(--danger); color: var(--danger); }
+
+.row-actions {
+  display: flex;
+  gap: 0.75rem;
+  white-space: nowrap;
+}
+
+.link-button {
+  background: none;
+  border: none;
+  color: var(--accent);
+  padding: 0;
+  text-decoration: underline;
+  font-size: 0.92rem;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* --- boarding pass ------------------------------------------------ */
+
+.boarding-pass {
+  border: 2px dashed var(--accent);
+  border-radius: 8px;
+  padding: 1.25rem;
+  margin-top: 1rem;
+  background: #fbfdff;
+}
+
+.boarding-pass-invalid {
+  border-color: var(--danger);
+  background: #fff5f5;
+}
+
+.bp-row {
+  display: flex;
+  gap: 2rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.bp-row:last-of-type {
+  border-bottom: none;
+}
+
+.bp-route {
+  align-items: center;
+  font-size: 1.5rem;
+}
+
+.bp-label {
+  display: block;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.bp-barcode {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.bp-barcode code {
+  display: block;
+  word-break: break-all;
+  font-size: 0.7rem;
+  color: var(--muted);
+  margin-top: 0.35rem;
+}
+
+/* --- gate console ------------------------------------------------- */
+
+textarea {
+  width: 100%;
+  font: 0.85rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  margin: 0.35rem 0 0.75rem;
+}
+
+.verdict {
+  margin-top: 1.25rem;
+  border-radius: 6px;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--line);
+}
+
+.verdict h3 {
+  margin-top: 0;
+}
+
+.verdict-ok {
+  border-color: var(--ok);
+  background: #f2fbf6;
+}
+
+.verdict-bad {
+  border-color: var(--danger);
+  background: #fff5f5;
+}
+
+.verdict dl {
+  display: grid;
+  grid-template-columns: 8rem 1fr;
+  gap: 0.35rem 1rem;
+  margin: 0.75rem 0;
+}
+
+.verdict dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.verdict dd {
+  margin: 0;
+  font-weight: 600;
 }
 
 table {

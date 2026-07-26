@@ -1,16 +1,21 @@
 /**
- * Checkout payload construction, modelled on the dual-signature idea from the
- * SET (Secure Electronic Transaction) protocol covered in the module.
+ * Ticket payment payload construction, modelled on the dual-signature idea from
+ * the SET (Secure Electronic Transaction) protocol covered in the module.
  *
- * The problem SET solves: the merchant needs to know *what* was ordered but
- * has no business knowing the card number, and the payment gateway needs the
- * card number but has no business knowing the shopping basket. Sending both to
- * the merchant and trusting them to forward the card data is exactly what we
- * want to avoid — it is also what puts a merchant in PCI-DSS scope.
+ * The problem SET solves: the airline needs to know *what* was booked but has
+ * no business knowing the card number, and the payment gateway needs the card
+ * number but has no business knowing the passenger's itinerary. Sending both to
+ * the airline and trusting it to forward the card data is exactly what we want
+ * to avoid — it is also what puts a merchant in PCI-DSS scope.
+ *
+ * The privacy side matters more here than it did in a shop. An itinerary is not
+ * a neutral shopping list: who is flying where, and when, is exactly the sort of
+ * thing a payment processor should not accumulate. The split below is the
+ * reason it cannot.
  *
  * What the client builds:
  *
- *   OI  = order information   (basket, total, delivery address)
+ *   OI  = order information   (itinerary, passenger count, total, contact)
  *   PI  = payment information (PAN, expiry, CVV, cardholder)
  *
  *   OIMD = SHA-256(OI)
@@ -18,9 +23,9 @@
  *   POMD = SHA-256(PIMD || OIMD)      <- the "payment-order message digest"
  *   dual signature = ECDSA_sign(client private key, POMD)
  *
- * The merchant receives OI in the clear (over TLS), PIMD, and the signature.
- * It can recompute OIMD itself, concatenate with the PIMD it was given, hash,
- * and verify the signature — proving the customer authorised *this* basket,
+ * The airline receives OI in the clear (over TLS), PIMD, and the signature. It
+ * can recompute OIMD itself, concatenate with the PIMD it was given, hash, and
+ * verify the signature — proving the passenger authorised *this* itinerary,
  * without ever seeing the card data. PI itself is sealed under the payment
  * gateway's RSA public key, so only the gateway can open it, and the gateway
  * performs the mirror-image check with OIMD.
@@ -43,20 +48,32 @@ import {
   verifyMessage,
   type SealedEnvelope,
 } from './crypto';
+import { canonicalise } from './canonical';
 import { luhnValid, expiryValid } from './validate';
 
-export interface BasketLine {
-  sku: string;
-  name: string;
-  quantity: number;
-  unitPriceMinor: number;
+export { canonicalise };
+
+export interface ItineraryLeg {
+  flightNo: string;
+  origin: string;
+  destination: string;
+  departsAt: string;
+  fareMinor: number;
 }
 
 export interface OrderInfo {
-  basket: BasketLine[];
+  itinerary: ItineraryLeg[];
+  /** Number of seats being bought on every leg. */
+  passengers: number;
   totalMinor: number;
   currency: 'EGP' | 'USD' | 'EUR';
-  deliveryAddress: string;
+  /**
+   * Lead passenger name and contact e-mail — what the airline needs to issue
+   * the booking. Passport details are deliberately *not* here: they are
+   * captured at check-in instead, so they never enter the payment flow at all.
+   */
+  passengerName: string;
+  contactEmail: string;
   placedAt: string;
 }
 
@@ -71,30 +88,14 @@ export interface DualSignedPayment {
   orderInfo: OrderInfo;
   /** SHA-256 of the canonical OI, so the gateway can verify without seeing OI. */
   oiDigest: string;
-  /** SHA-256 of the canonical PI, so the merchant can verify without seeing PI. */
+  /** SHA-256 of the canonical PI, so the airline can verify without seeing PI. */
   piDigest: string;
   /** SHA-256(PIMD || OIMD). */
   dualDigest: string;
   /** ECDSA signature over dualDigest, base64. */
   dualSignature: string;
-  /** PI encrypted to the payment gateway. The merchant cannot open this. */
+  /** PI encrypted to the payment gateway. The airline cannot open this. */
   sealedPaymentInfo: SealedEnvelope;
-}
-
-/**
- * JSON key order is not guaranteed across engines, and a digest over a
- * differently ordered serialisation will not match. Both sides hash this
- * canonical form: keys sorted, no insignificant whitespace.
- */
-export function canonicalise(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(canonicalise).join(',')}]`;
-
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalise(v)}`);
-  return `{${entries.join(',')}}`;
 }
 
 export class CardValidationError extends Error {
@@ -157,13 +158,13 @@ export async function buildDualSignedPayment({
 }
 
 /**
- * The merchant-side check, implemented here so the test suite can demonstrate
+ * The airline-side check, implemented here so the test suite can demonstrate
  * that the property actually holds. The real check runs on the backend role's
  * server; this is the same arithmetic.
  */
-export async function verifyAsMerchant(
+export async function verifyAsAirline(
   payload: DualSignedPayment,
-  customerPublicKey: CryptoKey,
+  passengerPublicKey: CryptoKey,
 ): Promise<boolean> {
   const recomputedOiDigest = await sha256Hex(canonicalise(payload.orderInfo));
   if (recomputedOiDigest !== payload.oiDigest) return false;
@@ -171,5 +172,5 @@ export async function verifyAsMerchant(
   const recomputedDual = await sha256Hex(payload.piDigest + recomputedOiDigest);
   if (recomputedDual !== payload.dualDigest) return false;
 
-  return verifyMessage(customerPublicKey, payload.dualDigest, payload.dualSignature);
+  return verifyMessage(passengerPublicKey, payload.dualDigest, payload.dualSignature);
 }

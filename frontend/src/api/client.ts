@@ -28,7 +28,7 @@ import {
 import { ApiError, kindForStatus, parseFieldErrors } from './errors';
 import type { Validator } from '../security/validate';
 
-export const API_BASE = import.meta.env?.VITE_API_BASE ?? 'https://api.safecart.local';
+export const API_BASE = import.meta.env?.VITE_API_BASE ?? 'https://api.skygate.local';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** Anything larger than this is not a response we asked for. */
@@ -40,7 +40,7 @@ export interface RequestOptions<T> {
   body?: unknown;
   /** Schema the response body must satisfy. Omit only for 204 endpoints. */
   schema?: Validator<T>;
-  /** Set false for the public endpoints (login, register, catalog). */
+  /** Set false for the public endpoints (login, register, flight search). */
   authenticated?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -113,9 +113,9 @@ async function signRequest(
   );
 
   return {
-    'X-SC-Timestamp': String(timestamp),
-    'X-SC-Nonce': nonce,
-    'X-SC-Signature': signature,
+    'X-SG-Timestamp': String(timestamp),
+    'X-SG-Nonce': nonce,
+    'X-SG-Signature': signature,
   };
 }
 

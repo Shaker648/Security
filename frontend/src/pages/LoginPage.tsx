@@ -21,7 +21,7 @@ export function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const destination = (location.state as { from?: string } | null)?.from ?? '/catalog';
+  const destination = (location.state as { from?: string } | null)?.from ?? '/flights';
 
   async function submitCredentials(event: FormEvent) {
     event.preventDefault();

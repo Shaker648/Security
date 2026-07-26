@@ -1,34 +1,38 @@
 import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 
 import { useAuth } from './app/AuthContext';
-import { useBasket } from './app/BasketContext';
+import { useItinerary } from './app/ItineraryContext';
 import { RequireAuth, RequirePermission } from './app/guards';
-import { can } from './security/rbac';
-import { CatalogPage } from './pages/CatalogPage';
-import { CheckoutPage } from './pages/CheckoutPage';
+import { can, ROLE_LABELS } from './security/rbac';
+import { FlightSearchPage } from './pages/FlightSearchPage';
+import { BookingPage } from './pages/BookingPage';
+import { BookingsPage } from './pages/BookingsPage';
+import { CheckInPage } from './pages/CheckInPage';
+import { BoardingPassPage } from './pages/BoardingPassPage';
+import { GatePage } from './pages/GatePage';
 import { LoginPage } from './pages/LoginPage';
-import { OrdersPage } from './pages/OrdersPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { AuditPage } from './pages/AuditPage';
 
 export default function App() {
   const { session, role, signOut, idleWarningSeconds, staySignedIn } = useAuth();
-  const { lines } = useBasket();
+  const { legs } = useItinerary();
   const navigate = useNavigate();
 
   return (
     <div className="shell">
       <header>
-        <Link to="/catalog" className="brand">
-          SafeCart
+        <Link to="/flights" className="brand">
+          SkyGate
         </Link>
 
         <nav aria-label="Main">
-          <Link to="/catalog">Catalogue</Link>
-          {session && <Link to="/checkout">Basket ({lines.length})</Link>}
-          {session && <Link to="/orders">Orders</Link>}
+          <Link to="/flights">Flights</Link>
           {/* Rendered only for roles that hold the permission. The endpoint
               enforces it again — this just keeps the nav honest. */}
+          {can(role, 'booking:create') && <Link to="/book">Itinerary ({legs.length})</Link>}
+          {session && <Link to="/bookings">Bookings</Link>}
+          {can(role, 'boardingpass:verify') && <Link to="/gate">Gate</Link>}
           {can(role, 'audit:view') && <Link to="/admin/audit">Audit log</Link>}
         </nav>
 
@@ -36,7 +40,7 @@ export default function App() {
           {session ? (
             <>
               <span className="muted">
-                {session.email} &middot; {session.role}
+                {session.email} &middot; {ROLE_LABELS[session.role]}
               </span>
               <button
                 type="button"
@@ -66,25 +70,51 @@ export default function App() {
 
       <main>
         <Routes>
-          <Route path="/" element={<Navigate to="/catalog" replace />} />
-          <Route path="/catalog" element={<CatalogPage />} />
+          <Route path="/" element={<Navigate to="/flights" replace />} />
+          <Route path="/flights" element={<FlightSearchPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route
-            path="/checkout"
+            path="/book"
             element={
               <RequireAuth>
-                <RequirePermission permission="order:create">
-                  <CheckoutPage />
+                <RequirePermission permission="booking:create">
+                  <BookingPage />
                 </RequirePermission>
               </RequireAuth>
             }
           />
           <Route
-            path="/orders"
+            path="/bookings"
             element={
               <RequireAuth>
-                <OrdersPage />
+                <BookingsPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/checkin/:pnr"
+            element={
+              <RequireAuth>
+                <CheckInPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/boarding-pass/:pnr"
+            element={
+              <RequireAuth>
+                <BoardingPassPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/gate"
+            element={
+              <RequireAuth>
+                <RequirePermission permission="boardingpass:verify">
+                  <GatePage />
+                </RequirePermission>
               </RequireAuth>
             }
           />

@@ -22,7 +22,7 @@ export type ApiErrorKind =
   | 'malformed-response';
 
 const SAFE_MESSAGES: Record<ApiErrorKind, string> = {
-  network: 'Could not reach SafeCart. Check your connection and try again.',
+  network: 'Could not reach SkyGate. Check your connection and try again.',
   timeout: 'The server took too long to respond. Please try again.',
   'insecure-transport': 'Refusing to send data over an unencrypted connection.',
   unauthenticated: 'Please sign in again to continue.',

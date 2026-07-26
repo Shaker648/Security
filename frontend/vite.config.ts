@@ -28,7 +28,7 @@ function cspDirectives(mode: 'dev' | 'strict'): string {
     // in docs/frontend-security-design.md, section 11.
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
-    "connect-src 'self' https://api.safecart.local" + (mode === 'dev' ? ' ws://localhost:5173' : ''),
+    "connect-src 'self' https://api.skygate.local" + (mode === 'dev' ? ' ws://localhost:5173' : ''),
     "frame-ancestors 'none'",
     "form-action 'self'",
     "base-uri 'self'",
@@ -59,7 +59,7 @@ function securityHeaders(mode: 'dev' | 'strict'): Record<string, string> {
  */
 function cspMetaOnBuild(): Plugin {
   return {
-    name: 'safecart-csp-meta',
+    name: 'skygate-csp-meta',
     apply: 'build',
     transformIndexHtml(html) {
       const policy = cspDirectives('strict')

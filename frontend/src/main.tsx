@@ -4,7 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 
 import App from './App';
 import { AuthProvider } from './app/AuthContext';
-import { BasketProvider } from './app/BasketContext';
+import { ItineraryProvider } from './app/ItineraryContext';
 import { API_BASE } from './api/client';
 import './styles.css';
 
@@ -23,9 +23,9 @@ createRoot(container).render(
   <StrictMode>
     <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <AuthProvider>
-        <BasketProvider>
+        <ItineraryProvider>
           <App />
-        </BasketProvider>
+        </ItineraryProvider>
       </AuthProvider>
     </BrowserRouter>
   </StrictMode>,

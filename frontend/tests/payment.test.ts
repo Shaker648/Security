@@ -5,7 +5,7 @@ import {
   canonicalise,
   CardValidationError,
   checkCard,
-  verifyAsMerchant,
+  verifyAsAirline,
   type CardDetails,
   type OrderInfo,
 } from '../src/security/payment';
@@ -13,10 +13,20 @@ import { generateSigningKeyPair, importPublicJwk, sha256Hex } from '../src/secur
 import { fromBase64, toBase64 } from '../src/security/encoding';
 
 const ORDER: OrderInfo = {
-  basket: [{ sku: 'SC-1001', name: 'Security key', quantity: 1, unitPriceMinor: 129000 }],
-  totalMinor: 129000,
+  itinerary: [
+    {
+      flightNo: 'SG204',
+      origin: 'CAI',
+      destination: 'DXB',
+      departsAt: '2026-03-08T04:30:00.000Z',
+      fareMinor: 742000,
+    },
+  ],
+  passengers: 1,
+  totalMinor: 742000,
   currency: 'EGP',
-  deliveryAddress: '12 Nile Street, Cairo',
+  passengerName: 'A Student',
+  contactEmail: 'a.student@example.edu',
   placedAt: '2026-03-01T10:00:00.000Z',
 };
 
@@ -24,7 +34,12 @@ const CARD: CardDetails = {
   pan: '4111 1111 1111 1111',
   expiry: '09/28',
   cvv: '123',
-  holder: 'A Student',
+  // Deliberately different from the passenger name: the passenger name is part
+  // of OI and is meant to be readable by the airline, whereas the cardholder
+  // name belongs to PI and must not appear anywhere outside the sealed
+  // envelope. Reusing one name for both would make the leak assertion below
+  // pass for the wrong reason.
+  holder: 'M Cardholder',
 };
 
 let gatewayKeys: CryptoKeyPair;
@@ -107,32 +122,32 @@ describe('card checks before anything is encrypted', () => {
 });
 
 describe('dual-signed payment payload', () => {
-  it('never puts the card number anywhere the merchant can read it', async () => {
+  it('never puts the card number anywhere the airline can read it', async () => {
     const payload = await build();
     const asJson = JSON.stringify(payload);
 
     expect(asJson).not.toContain('4111111111111111');
     expect(asJson).not.toContain('4111 1111 1111 1111');
     expect(asJson).not.toContain('123'.padStart(3, '0') + '"'); // the cvv as a JSON value
-    expect(asJson).not.toContain('A Student');
+    expect(asJson).not.toContain('M Cardholder');
   });
 
-  it('lets the merchant verify the customer signed this exact basket', async () => {
+  it('lets the airline verify the passenger signed this exact itinerary', async () => {
     const payload = await build();
-    const verified = await verifyAsMerchant(
+    const verified = await verifyAsAirline(
       payload,
       await importPublicJwk(await crypto.subtle.exportKey('jwk', clientKeys.publicKey)),
     );
     expect(verified).toBe(true);
   });
 
-  it('fails verification when the merchant tampers with the order', async () => {
+  it('fails verification when the airline tampers with the itinerary', async () => {
     const payload = await build();
     const tampered = {
       ...payload,
       orderInfo: { ...payload.orderInfo, totalMinor: 1 },
     };
-    const verified = await verifyAsMerchant(
+    const verified = await verifyAsAirline(
       tampered,
       await importPublicJwk(await crypto.subtle.exportKey('jwk', clientKeys.publicKey)),
     );
@@ -144,31 +159,32 @@ describe('dual-signed payment payload', () => {
     const other = await build({ card: { ...CARD, pan: '5500000000000004' } });
     const spliced = { ...payload, piDigest: other.piDigest };
 
-    const verified = await verifyAsMerchant(
+    const verified = await verifyAsAirline(
       spliced,
       await importPublicJwk(await crypto.subtle.exportKey('jwk', clientKeys.publicKey)),
     );
     expect(verified).toBe(false);
   });
 
-  it('fails verification under a different customer key', async () => {
+  it('fails verification under a different passenger key', async () => {
     const payload = await build();
     const impostor = await generateSigningKeyPair();
-    const verified = await verifyAsMerchant(
+    const verified = await verifyAsAirline(
       payload,
       await importPublicJwk(await crypto.subtle.exportKey('jwk', impostor.publicKey)),
     );
     expect(verified).toBe(false);
   });
 
-  it('gives the gateway the card data and the order digest, but not the basket', async () => {
+  it('gives the gateway the card data and the order digest, but not the itinerary', async () => {
     const payload = await build();
     const pi = await openAtGateway(payload.sealedPaymentInfo);
 
     expect(pi.pan).toBe('4111111111111111');
     expect(pi.oiDigest).toBe(payload.oiDigest);
-    expect(pi).not.toHaveProperty('basket');
-    expect(pi).not.toHaveProperty('deliveryAddress');
+    expect(pi).not.toHaveProperty('itinerary');
+    expect(pi).not.toHaveProperty('passengerName');
+    expect(pi).not.toHaveProperty('contactEmail');
   });
 
   it('produces a different ciphertext each time for the same card', async () => {
